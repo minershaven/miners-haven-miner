@@ -8,8 +8,9 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, firo, zano, prl, dgb-skein, dgb-qubit, erg or xbtc. Picks the Miners Haven pool and port for you.
-    /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin).
+    /// Coin to mine: qrl, qtc, abrs, firo, zano, prl, erg, xbtc or north. Picks the Miners Haven pool and port for you.
+    /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
+    /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
     coin: String,
 
@@ -91,12 +92,13 @@ fn main() {
         return;
     }
     if args.selftest {
-        let res = rxminer::selftest();
+        let mut res = rxminer::selftest();
+        res.extend(mhminer::northminer::selftest());
         for (input, pass) in &res {
             println!(" selftest {:<28} {}", format!("\"{input}\""), if *pass { "OK" } else { "FAILED" });
         }
         let ok = res.iter().all(|r| r.1);
-        println!("{}", if ok { " RandomX is computing correct hashes on this machine." } else { " RandomX self-test FAILED." });
+        println!("{}", if ok { " RandomX and RandomNorth are computing correct hashes on this machine." } else { " self-test FAILED." });
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -113,7 +115,7 @@ fn main() {
 
     let Some(coin) = engine::coin(&args.coin) else {
         eprintln!("Unknown coin '{}'. Choose one of: {}", args.coin,
-            engine::COINS.iter().map(|c| c.id).collect::<Vec<_>>().join(", "));
+            engine::COINS.iter().filter(|c| c.mh).map(|c| c.id).collect::<Vec<_>>().join(", "));
         std::process::exit(2);
     };
 
@@ -123,6 +125,11 @@ fn main() {
                 println!(" {}", hp.describe());
                 let rate = rxminer::bench(threads, args.light, secs, log);
                 println!(" benchmark RandomX: {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
+            }
+            engine::Algo::RandomNorth => {
+                println!(" {}", hp.describe());
+                let rate = mhminer::northminer::bench(threads, args.light, secs, log);
+                println!(" benchmark RandomNorth: {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
             }
             engine::Algo::QPow => {
                 let g = gpu::bench_qpow(&args.gpus, secs, log.clone());
@@ -173,6 +180,10 @@ fn main() {
         eprintln!("Please give your wallet address with --wallet <address>  (see --help)");
         std::process::exit(2);
     };
+    if args.pool.is_empty() && !coin.mh {
+        eprintln!("Miners Haven no longer runs a {} pool; use --pool to mine it on another pool.", coin.name);
+        std::process::exit(2);
+    }
     let pools = if args.pool.is_empty() {
         let region = engine::Region::parse(&args.region);
         let (pe, pu) = engine::ping_regions(coin.id);
@@ -185,7 +196,7 @@ fn main() {
 
     println!(" coin      {} - {}  ({})", coin.symbol, coin.algo.name(), if args.solo { "SOLO" } else { "PPLNS" });
     println!(" pool      {}", pools.join(", "));
-    if coin.algo == engine::Algo::RandomX {
+    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth) {
         println!(" threads   {threads} of {cores} cores, {} mode", if args.light { "light (256 MB)" } else { "fast (2 GB)" });
         println!(" cpu       JIT {}  AES {}", yes(cpu & rx::FLAG_JIT != 0), yes(cpu & rx::FLAG_HARD_AES != 0));
         println!(" memory    {}", hp.describe());

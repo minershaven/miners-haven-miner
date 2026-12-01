@@ -27,7 +27,7 @@ const INPUT: Color32 = Color32::from_rgb(0x07, 0x0d, 0x1a);
 const SOFT: Color32 = Color32::from_rgb(0xb8, 0xc2, 0xd6);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
-const ALGOS: [(&str, engine::Algo, &str); 10] = [
+const ALGOS: [(&str, engine::Algo, &str); 11] = [
     ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (Monero, QRL)"),
     ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (Ravencoin, Neoxa)"),
     ("firopow", engine::Algo::FiroPow, "FiroPoW  -  GPU  (Firo)"),
@@ -38,6 +38,7 @@ const ALGOS: [(&str, engine::Algo, &str); 10] = [
     ("qubit", engine::Algo::Qubit, "Qubit  -  GPU  (DigiByte)"),
     ("autolykos", engine::Algo::Autolykos, "Autolykos2  -  GPU  (Ergo)"),
     ("blake2b", engine::Algo::Blake2b, "BLAKE2b  -  GPU  (Bitcoin Knots Cash)"),
+    ("randomnorth", engine::Algo::RandomNorth, "RandomNorth  -  CPU  (TrueNorth)"),
 ];
 
 /// Semibold text at this size.
@@ -127,7 +128,7 @@ impl Settings {
                 s.wallets.entry(id.into()).or_insert(w);
             }
         }
-        if engine::coin(&s.coin).is_none() {
+        if !engine::coin(&s.coin).map(|c| c.mh).unwrap_or(false) {
             s.coin = "qrl".into();
         }
         if s.pool_mode != "other" {
@@ -318,6 +319,7 @@ impl App {
 fn wallet_warning(coin: &str, w: &str) -> Option<String> {
     match coin {
         "qrl" if !w.starts_with('Q') => Some("That doesn't look like a QRL address (they start with Q).".into()),
+        "north" if !w.starts_with("north1") => Some("That doesn't look like a TrueNorth address (they start with north1).".into()),
         "erg" if !w.starts_with('9') || w.len() != 51 => Some("That doesn't look like an Ergo address (51 characters, starting with 9).".into()),
         _ => None,
     }
@@ -612,7 +614,7 @@ impl App {
         ui.add_space(10.0);
         ui.checkbox(&mut self.s.start_on_open, "Start mining when the app opens");
         let large = !self.s.other();
-        let light = algo == engine::Algo::RandomX;
+        let light = matches!(algo, engine::Algo::RandomX | engine::Algo::RandomNorth);
         if large || light {
             egui::CollapsingHeader::new(RichText::new("Advanced").color(SOFT))
                 .default_open(self.s.large || self.s.light)
@@ -636,7 +638,7 @@ impl App {
             .width(ui.available_width())
             .height(400.0)
             .show_ui(ui, |ui| {
-                for c in engine::COINS {
+                for c in engine::COINS.iter().filter(|c| c.mh) {
                     let tag = if c.algo.gpu() { "GPU" } else if c.algo.gpu_capable() { "GPU + CPU" } else { "CPU" };
                     let label = format!("{}  -  {}   ({}, {tag})", c.symbol, c.name, c.algo.name());
                     if ui.selectable_label(self.s.coin == c.id, label).clicked() {

@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "mhminer"
-version = "2.9.1"
+version = "2.10.0"
 dependencies = [
  "base64 0.21.7",
  "bincode",
@@ -2200,6 +2200,7 @@ dependencies = [
  "cc",
  "chrono",
  "clap 4.6.8",
+ "cmake",
  "eframe",
  "hex",
  "libloading 0.9.1",

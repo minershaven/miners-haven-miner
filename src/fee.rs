@@ -23,6 +23,7 @@ const FIRO: &str = "aJeARzGqsmjL6v7vCcwkE9CXd5EqGxBnV1";
 const PRL: &str = "prl1p452xtmqawkthddjpz55jdadkzykqf7pnlfwtwpcxdjmvuvd869hqcweyld";
 const DGB: &str = "DGiCzYeifUgssFvYrqCeB837F8qnNWinwJ";
 const ERG: &str = "9fUPRxJEzXGsNQDjT95NU9P2EZf4PXE3xFsE2SAzydMsKGKD6iM";
+const NORTH: &str = "north1za3mvf9qjy27xcw6u20vg0e60akt7g7xcmyh5p2ge6q936dv3mezqey0s07";
 const XBTC: &str = "15X1HLqR3b5YJSRGmPf2XdmDezi63mFzDn";
 const ZANO: &str = "ZxC6oSspTSvh3LGMwKwSwjcrrMokfK1UwHyW9N2tBM9V7ynwYJ28aeJgdNUjUmeRfFQSWtVGPiyuKd7e9vzQJBiv2sgivyeeb";
 
@@ -96,6 +97,7 @@ fn same_coin_wallet(algo: Algo, w: &str) -> Option<&'static str> {
         Algo::Pearl if w.starts_with("prl1") => Some(PRL),
         Algo::Skein | Algo::Qubit if base58_34('D') || w.starts_with("dgb1") => Some(DGB),
         Algo::Autolykos if w.starts_with('9') && w.len() == 51 => Some(ERG),
+        Algo::RandomNorth if w.starts_with("north1") => Some(NORTH),
         _ => None,
     }
 }
@@ -121,8 +123,9 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         Algo::Qubit => ("dgb-qubit", DGB),
         Algo::Autolykos => ("erg", ERG),
         Algo::Blake2b => ("xbtc", XBTC),
+        Algo::RandomNorth => ("north", NORTH),
     };
-    let port = coin(id)?.port;
+    let port = coin(id).filter(|c| c.mh)?.port;
     Some(Dest { pools: vec![format!("{HOST_EU}:{port}"), format!("{HOST_US}:{port}")], login: format!("{w}.mhfee"), pass: "x".into() })
 }
 

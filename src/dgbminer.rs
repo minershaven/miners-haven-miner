@@ -26,15 +26,15 @@ const DIFF1_HI: f64 = 4294901760.0;
 #[derive(Clone, Debug)]
 pub struct Work {
     pub id: String,
-    prevhash: [u8; 32],
-    coinb1: Vec<u8>,
-    coinb2: Vec<u8>,
-    branches: Vec<[u8; 32]>,
-    version: u32,
-    nbits: u32,
-    ntime: u32,
-    extranonce1: Vec<u8>,
-    en2_size: usize,
+    pub(crate) prevhash: [u8; 32],
+    pub(crate) coinb1: Vec<u8>,
+    pub(crate) coinb2: Vec<u8>,
+    pub(crate) branches: Vec<[u8; 32]>,
+    pub(crate) version: u32,
+    pub(crate) nbits: u32,
+    pub(crate) ntime: u32,
+    pub(crate) extranonce1: Vec<u8>,
+    pub(crate) en2_size: usize,
     /// pool share difficulty when the job arrived (the latest one is used while mining)
     pub difficulty: f64,
 }
@@ -67,7 +67,7 @@ impl Work {
 /// Pool difficulty for display: a few significant digits (vardiff sends values like 41.668927363595566).
 pub fn short_diff(d: f64) -> String {
     if d >= 1e9 { format!("{:.2}G", d / 1e9) } else if d >= 1e6 { format!("{:.2}M", d / 1e6) } else if d >= 1e4 { format!("{:.1}k", d / 1e3) }
-    else if d >= 100.0 { format!("{d:.0}") } else if d >= 1.0 { format!("{d:.2}") } else { format!("{d:.4}") }
+    else if d >= 100.0 { format!("{d:.0}") } else if d >= 1.0 { format!("{d:.2}") } else if d >= 0.01 { format!("{d:.4}") } else { format!("{d:.2e}") }
 }
 
 /// Top 64 bits of the share target for a pool difficulty.
@@ -90,7 +90,7 @@ fn hex_u32(v: &Value) -> Option<u32> {
 }
 
 /// Parse mining.notify params into work (without the extranonce, filled in by the session).
-fn parse_notify(p: &Value) -> Option<Work> {
+pub(crate) fn parse_notify(p: &Value) -> Option<Work> {
     let id = p.get(0)?.as_str().map(String::from).unwrap_or_else(|| p[0].to_string());
     // stratum sends the previous hash as eight 4-byte words, each byte-reversed
     let ph = hex::decode(p.get(1)?.as_str()?).ok()?;
@@ -113,14 +113,17 @@ fn parse_notify(p: &Value) -> Option<Work> {
         extranonce1: vec![], en2_size: 4, difficulty: 1.0 })
 }
 
-enum Msg {
+pub(crate) enum Msg {
     Ev(Event),
     Job(Work, bool),
     Diff(f64),
+    /// TrueNorth: mining.set_randomx_seed [seed block hash as getblockhash shows it, seed height]
+    Seed(String, u64),
 }
 
+/// Bitcoin-style stratum client (shared with the TrueNorth miner).
 #[derive(Clone)]
-struct Client {
+pub(crate) struct Client {
     out: Arc<Mutex<Option<Sender<String>>>>,
     stopped: Arc<AtomicBool>,
     next_id: Arc<AtomicU64>,
@@ -128,16 +131,16 @@ struct Client {
 }
 
 impl Client {
-    fn new() -> Client {
+    pub(crate) fn new() -> Client {
         Client { out: Arc::new(Mutex::new(None)), stopped: Arc::new(AtomicBool::new(false)), next_id: Arc::new(AtomicU64::new(100)), worker: Arc::new(Mutex::new(String::new())) }
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         *self.out.lock().unwrap() = None;
     }
 
-    fn submit(&self, work: &Work, en2: &[u8], nonce: u32) -> bool {
+    pub(crate) fn submit(&self, work: &Work, en2: &[u8], nonce: u32) -> bool {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let w = self.worker.lock().unwrap().clone();
         let msg = json!({"id": id, "method": "mining.submit", "params": [w, work.id, hex::encode(en2), format!("{:08x}", work.ntime), format!("{nonce:08x}")]});
@@ -147,7 +150,7 @@ impl Client {
         }
     }
 
-    fn run(&self, route: Arc<crate::fee::Route>, tx: Sender<Msg>) {
+    pub(crate) fn run(&self, route: Arc<crate::fee::Route>, tx: Sender<Msg>) {
         let mut idx = 0;
         while !self.stopped.load(Ordering::SeqCst) {
             let (generation, dest) = route.current();
@@ -232,6 +235,12 @@ impl Client {
                     "mining.set_difficulty" => {
                         if let Some(d) = v["params"].get(0).and_then(|d| d.as_f64()) {
                             let _ = tx.send(Msg::Diff(d));
+                        }
+                    }
+                    "mining.set_randomx_seed" => {
+                        let p = &v["params"];
+                        if let Some(h) = p.get(0).and_then(|x| x.as_str()) {
+                            let _ = tx.send(Msg::Seed(h.to_string(), p.get(1).and_then(|x| x.as_u64()).unwrap_or(0)));
                         }
                     }
                     "mining.set_extranonce" => {
@@ -378,6 +387,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
                         sh.work_gen.fetch_add(1, Ordering::SeqCst);
                     }
                     Ok(Msg::Ev(e)) => st.pool_event(e, &lg),
+                    Ok(Msg::Seed(..)) => {}
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }

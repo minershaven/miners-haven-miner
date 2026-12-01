@@ -18,10 +18,11 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | Firo (FIRO) | FiroPoW | GPU |
 | Zano (ZANO) | ProgPowZ | GPU |
 | QRL | RandomX | CPU |
-| DigiByte (DGB) | Skein | GPU |
-| DigiByte (DGB) | Qubit | GPU |
+| TrueNorth (NORTH) | RandomNorth (RandomX v2) | CPU |
 | Ergo (ERG) | Autolykos2 | GPU with 8 GB or more |
 | Bitcoin Knots Cash (XBTC) | BLAKE2b | GPU (low-difficulty GPU port; BLAKE2b ASICs use the pool directly) |
+
+DigiByte Skein and Qubit (GPU) are still in the miner for other pools; Miners Haven no longer runs those two pools.
 
 GPU coins need the normal NVIDIA or AMD graphics driver (it includes OpenCL).
 
@@ -37,7 +38,7 @@ GPU coins need the normal NVIDIA or AMD graphics driver (it includes OpenCL).
 - Picks the right Miners Haven pool and port for you; SOLO or PPLNS.
 - Region: auto (fastest), US (St. Louis) or EU (Germany), with the other server as backup.
 - Per-GPU speed, temperature, fan and power, plus the processor temperature.
-- Huge pages for RandomX (about 10-20% faster).
+- Huge pages for RandomX and RandomNorth (about 10-20% faster).
 - Mines on other pools too: choose the algorithm and fill in pool, wallet and password.
 
 ## Command line
@@ -46,7 +47,7 @@ GPU coins need the normal NVIDIA or AMD graphics driver (it includes OpenCL).
 mhminer --coin erg --wallet YOUR_ERGO_ADDRESS --worker rig1
 mhminer --coin qrl --wallet YOUR_ADDRESS --solo
 mhminer --coin prl --bench 20        # Pearl speed test, NVIDIA RTX
-mhminer --coin dgb-skein --wallet YOUR_DGB_ADDRESS --worker rig1
+mhminer --coin north --wallet YOUR_NORTH_ADDRESS --worker rig1
 mhminer --coin qrl --bench 20        # CPU speed test
 mhminer --coin erg --bench 20        # Ergo speed test (builds the table first)
 mhminer --coin xbtc --wallet YOUR_XBTC_ADDRESS --worker rig1
@@ -54,7 +55,7 @@ mhminer --coin xbtc --wallet YOUR_XBTC_ADDRESS --worker rig1
 
 | Option | Meaning |
 | --- | --- |
-| `--coin X` | qrl, qtc, abrs, firo, zano, prl, dgb-skein, dgb-qubit, erg, xbtc |
+| `--coin X` | qrl, qtc, abrs, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
 | `--solo` | mine SOLO instead of PPLNS |
 | `--region X` | auto, us or eu (default auto) |
 | `--large` | high-difficulty port for big rigs and rentals |

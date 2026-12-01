@@ -10,6 +10,7 @@ fn main() {
         .opt_level(3)
         .warnings(false)
         .compile("mhsph");
+    build_randomnorth();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -50,4 +51,44 @@ END
     } else {
         println!("cargo:warning=windres failed; building without an icon");
     }
+}
+
+/// RandomNorth (TrueNorth, NORTH): RandomX v2 with TrueNorth's own Argon2 salt, built from the copy of
+/// TrueNorth's RandomX in native/randomnorth (BSD-3). It is a second build of RandomX next to the one
+/// randomx-rs links for QRL, so every symbol it defines gets an `rn_` prefix. Its COMDAT groups are
+/// removed as well: objcopy renames symbols but not group signatures, and a group with the same name
+/// as one in randomx-rs would make the linker keep only one copy and leave the other's calls dangling.
+/// Without groups the inline functions stay weak, so duplicates inside this library still link.
+fn build_randomnorth() {
+    println!("cargo:rerun-if-changed=native/randomnorth");
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let dst = cmake::Config::new("native/randomnorth")
+        .define("ARCH", "default")
+        .define("BUILD_SHARED_LIBS", "OFF")
+        .build_target("randomx")
+        .build();
+    let built = dst.join("build").join("librandomx.a");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let tool = |name: &str| if windows { format!("x86_64-w64-mingw32-{name}") } else { name.to_string() };
+    let nm = std::process::Command::new(tool("nm")).args(["--defined-only", "--extern-only", "--format=posix"]).arg(&built)
+        .output().expect("nm");
+    let mut map = String::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in String::from_utf8_lossy(&nm.stdout).lines() {
+        // posix format: "<name> <type> <value> <size>"; archive member headers end with ':'
+        let mut it = line.split_whitespace();
+        let (Some(name), Some(kind)) = (it.next(), it.next()) else { continue };
+        if name.ends_with(':') || kind.len() != 1 || !seen.insert(name.to_string()) {
+            continue;
+        }
+        map.push_str(&format!("{name} rn_{name}\n"));
+    }
+    let map_path = out.join("randomnorth.syms");
+    std::fs::write(&map_path, map).unwrap();
+    let renamed = out.join("librandomnorth.a");
+    let ok = std::process::Command::new(tool("objcopy")).arg(format!("--redefine-syms={}", map_path.display())).args(["--remove-section=.group"]).arg(&built).arg(&renamed)
+        .status().map(|s| s.success()).unwrap_or(false);
+    assert!(ok, "objcopy failed renaming the RandomNorth symbols");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=randomnorth");
 }

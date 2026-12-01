@@ -30,6 +30,8 @@ pub enum Algo {
     Autolykos,
     /// Bitcoin Knots Cash (XBTC): BLAKE2b header v2, Sia-style stratum
     Blake2b,
+    /// TrueNorth (NORTH): RandomX v2 with TrueNorth's salt over Bitcoin-style stratum, CPU
+    RandomNorth,
 }
 
 impl Algo {
@@ -45,6 +47,7 @@ impl Algo {
             Algo::Qubit => "Qubit",
             Algo::Autolykos => "Autolykos2",
             Algo::Blake2b => "BLAKE2b",
+            Algo::RandomNorth => "RandomNorth",
         }
     }
     /// GPU only (no CPU mining)
@@ -68,19 +71,22 @@ pub struct Coin {
     pub port: u16,
     /// also running on the US server
     pub us: bool,
+    /// Miners Haven runs a pool for it (false: the algorithm is kept for other pools only)
+    pub mh: bool,
 }
 
 pub const COINS: &[Coin] = &[
-    Coin { id: "qrl", symbol: "QRL", name: "QRL", algo: Algo::RandomX, port: 3181, us: true },
-    Coin { id: "qtc", symbol: "QTC", name: "Quantus", algo: Algo::QPow, port: 3101, us: true },
-    Coin { id: "abrs", symbol: "ABRS", name: "Aurora Borealis", algo: Algo::KawPow, port: 3161, us: true },
-    Coin { id: "firo", symbol: "FIRO", name: "Firo", algo: Algo::FiroPow, port: 3121, us: true },
-    Coin { id: "zano", symbol: "ZANO", name: "Zano", algo: Algo::ProgPowZ, port: 3061, us: true },
-    Coin { id: "prl", symbol: "PRL", name: "Pearl", algo: Algo::Pearl, port: 3001, us: true },
-    Coin { id: "dgb-skein", symbol: "DGB", name: "DigiByte (Skein)", algo: Algo::Skein, port: 3301, us: true },
-    Coin { id: "dgb-qubit", symbol: "DGB", name: "DigiByte (Qubit)", algo: Algo::Qubit, port: 3321, us: true },
-    Coin { id: "erg", symbol: "ERG", name: "Ergo", algo: Algo::Autolykos, port: 3361, us: true },
-    Coin { id: "xbtc", symbol: "XBTC", name: "Bitcoin Knots Cash", algo: Algo::Blake2b, port: 3441, us: true },
+    Coin { id: "qrl", symbol: "QRL", name: "QRL", algo: Algo::RandomX, port: 3181, us: true, mh: true },
+    Coin { id: "qtc", symbol: "QTC", name: "Quantus", algo: Algo::QPow, port: 3101, us: true, mh: true },
+    Coin { id: "abrs", symbol: "ABRS", name: "Aurora Borealis", algo: Algo::KawPow, port: 3161, us: true, mh: true },
+    Coin { id: "firo", symbol: "FIRO", name: "Firo", algo: Algo::FiroPow, port: 3121, us: true, mh: true },
+    Coin { id: "zano", symbol: "ZANO", name: "Zano", algo: Algo::ProgPowZ, port: 3061, us: true, mh: true },
+    Coin { id: "prl", symbol: "PRL", name: "Pearl", algo: Algo::Pearl, port: 3001, us: true, mh: true },
+    Coin { id: "dgb-skein", symbol: "DGB", name: "DigiByte (Skein)", algo: Algo::Skein, port: 3301, us: true, mh: false },
+    Coin { id: "dgb-qubit", symbol: "DGB", name: "DigiByte (Qubit)", algo: Algo::Qubit, port: 3321, us: true, mh: false },
+    Coin { id: "erg", symbol: "ERG", name: "Ergo", algo: Algo::Autolykos, port: 3361, us: true, mh: true },
+    Coin { id: "xbtc", symbol: "XBTC", name: "Bitcoin Knots Cash", algo: Algo::Blake2b, port: 3441, us: true, mh: true },
+    Coin { id: "north", symbol: "NORTH", name: "TrueNorth", algo: Algo::RandomNorth, port: 3321, us: true, mh: true },
 ];
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
@@ -90,7 +96,7 @@ pub fn coin(id: &str) -> Option<&'static Coin> {
 
 /// Miners Haven pool for a coin: PPLNS or SOLO, normal or "large / rental" port.
 pub fn default_pool(coin_id: &str, solo: bool, large: bool) -> Option<String> {
-    let c = coin(coin_id)?;
+    let c = coin(coin_id).filter(|c| c.mh)?;
     // BLAKE2b pools keep their main port for ASICs; graphics cards get a low-difficulty port (+2)
     let gpu_port = if c.algo == Algo::Blake2b && !large { 2 } else { 0 };
     Some(format!("{POOL_HOST}:{}", c.port + if solo { 10 } else { 0 } + if large { 1 } else { 0 } + gpu_port))
@@ -143,7 +149,7 @@ pub fn ping(host: &str, port: u16) -> Option<u32> {
 
 /// (EU ms, US ms) to this coin's pool port; None where it isn't reachable or doesn't run.
 pub fn ping_regions(coin_id: &str) -> (Option<u32>, Option<u32>) {
-    let Some(c) = coin(coin_id) else { return (None, None) };
+    let Some(c) = coin(coin_id).filter(|c| c.mh) else { return (None, None) };
     let us = if c.us { std::thread::spawn({ let p = c.port; move || ping(HOST_US, p) }) } else { std::thread::spawn(|| None) };
     let eu = ping(HOST_EU, c.port);
     (eu, us.join().unwrap_or(None))
@@ -152,7 +158,7 @@ pub fn ping_regions(coin_id: &str) -> (Option<u32>, Option<u32>) {
 /// Miners Haven pools to use, best first: the chosen location, then the other one as a backup.
 /// `pings` lets the caller pass measurements it already has (for Auto).
 pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: Option<(Option<u32>, Option<u32>)>) -> Vec<String> {
-    let Some(c) = coin(coin_id) else { return vec![] };
+    let Some(c) = coin(coin_id).filter(|c| c.mh) else { return vec![] };
     let solo_off = if solo { 10 } else { 0 };
     let gpu_port = if c.algo == Algo::Blake2b && !large { 2 } else { 0 };
     let port = c.port + solo_off + if large { 1 } else { 0 } + gpu_port;
@@ -343,6 +349,7 @@ impl Engine {
             Algo::Skein | Algo::Qubit => crate::dgbminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Autolykos => crate::ergominer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Blake2b => crate::blake2bminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::RandomNorth => crate::northminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
         let report = Arc::new(AtomicBool::new(false));
