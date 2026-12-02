@@ -11,6 +11,7 @@ fn main() {
         .warnings(false)
         .compile("mhsph");
     build_randomnorth();
+    build_verushash();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -91,4 +92,30 @@ fn build_randomnorth() {
     assert!(ok, "objcopy failed renaming the RandomNorth symbols");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=randomnorth");
+}
+
+/// VerusHash 2.2 (Verus, VRSC) from the Verus developers' code in native/verushash (MIT). The AES-NI /
+/// PCLMUL Haraka and clhash are built with those instruction sets enabled; everything else is built
+/// for plain x86-64, and the code picks the fast or the portable path at run time, so the miner still
+/// runs (slower) on a CPU without AES-NI or AVX.
+fn build_verushash() {
+    println!("cargo:rerun-if-changed=native/verushash");
+    let dir = "native/verushash";
+    let quiet = |b: &mut cc::Build| { b.include(dir).opt_level(3).warnings(false).flag_if_supported("-fpermissive").flag_if_supported("-Wno-narrowing"); };
+    let fast = ["-maes", "-mpclmul", "-msse4.1", "-mssse3", "-mavx"];
+    let mut b = cc::Build::new();
+    quiet(&mut b);
+    for f in fast { b.flag(f); }
+    b.file(format!("{dir}/haraka.c")).compile("mhverus_fast_c");
+    let mut b = cc::Build::new();
+    quiet(&mut b);
+    for f in fast { b.flag(f); }
+    b.cpp(true).file(format!("{dir}/verus_clhash.cpp")).compile("mhverus_fast");
+    let mut b = cc::Build::new();
+    quiet(&mut b);
+    b.file(format!("{dir}/haraka_portable.c")).compile("mhverus_port_c");
+    let mut b = cc::Build::new();
+    quiet(&mut b);
+    b.cpp(true).files(["verus_clhash_portable.cpp", "verus_hash.cpp", "uint256.cpp", "utilstrencodings.cpp", "mh_verus.cpp"].map(|f| format!("{dir}/{f}")))
+        .compile("mhverus");
 }

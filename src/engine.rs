@@ -32,6 +32,8 @@ pub enum Algo {
     Blake2b,
     /// TrueNorth (NORTH): RandomX v2 with TrueNorth's salt over Bitcoin-style stratum, CPU
     RandomNorth,
+    /// Verus (VRSC): VerusHash 2.2 over Equihash-style stratum, CPU
+    VerusHash,
 }
 
 impl Algo {
@@ -48,6 +50,7 @@ impl Algo {
             Algo::Autolykos => "Autolykos2",
             Algo::Blake2b => "BLAKE2b",
             Algo::RandomNorth => "RandomNorth",
+            Algo::VerusHash => "VerusHash",
         }
     }
     /// GPU only (no CPU mining)
@@ -87,6 +90,7 @@ pub const COINS: &[Coin] = &[
     Coin { id: "erg", symbol: "ERG", name: "Ergo", algo: Algo::Autolykos, port: 3361, us: true, mh: true },
     Coin { id: "xbtc", symbol: "XBTC", name: "Bitcoin Knots Cash", algo: Algo::Blake2b, port: 3441, us: true, mh: true },
     Coin { id: "north", symbol: "NORTH", name: "TrueNorth", algo: Algo::RandomNorth, port: 3321, us: true, mh: true },
+    Coin { id: "vrsc", symbol: "VRSC", name: "Verus", algo: Algo::VerusHash, port: 3531, us: true, mh: true },
 ];
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
@@ -350,6 +354,7 @@ impl Engine {
             Algo::Autolykos => crate::ergominer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Blake2b => crate::blake2bminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::RandomNorth => crate::northminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::VerusHash => crate::verusminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
         let report = Arc::new(AtomicBool::new(false));

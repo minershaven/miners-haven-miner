@@ -126,6 +126,10 @@ fn main() {
                 let rate = rxminer::bench(threads, args.light, secs, log);
                 println!(" benchmark RandomX: {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
             }
+            engine::Algo::VerusHash => {
+                let rate = mhminer::verusminer::bench(threads, secs, log);
+                println!(" benchmark VerusHash: {} with {threads} threads (AES-NI path: {})", hr(rate), if mhminer::verus::optimized() { "yes" } else { "no" });
+            }
             engine::Algo::RandomNorth => {
                 println!(" {}", hp.describe());
                 let rate = mhminer::northminer::bench(threads, args.light, secs, log);
