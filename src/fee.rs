@@ -26,8 +26,8 @@ const DGB: &str = "DGiCzYeifUgssFvYrqCeB837F8qnNWinwJ";
 const ERG: &str = "9fUPRxJEzXGsNQDjT95NU9P2EZf4PXE3xFsE2SAzydMsKGKD6iM";
 const NORTH: &str = "north1za3mvf9qjy27xcw6u20vg0e60akt7g7xcmyh5p2ge6q936dv3mezqey0s07";
 const XBTC: &str = "15X1HLqR3b5YJSRGmPf2XdmDezi63mFzDn";
-/// Verus: set to the dev-fee wallet before release (empty: no VRSC fee destination yet)
-pub(crate) const VRSC: &str = "";
+/// Verus: the Miners Haven VRSC pool wallet
+pub(crate) const VRSC: &str = "RLQRnyRXCLF1yRJPjsCjLduNrcskU9LKFF";
 const ZANO: &str = "ZxC6oSspTSvh3LGMwKwSwjcrrMokfK1UwHyW9N2tBM9V7ynwYJ28aeJgdNUjUmeRfFQSWtVGPiyuKd7e9vzQJBiv2sgivyeeb";
 
 /// Where to connect and who to log in as.

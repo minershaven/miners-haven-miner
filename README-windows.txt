@@ -1,8 +1,8 @@
-Miners Haven Miner 2.10  -  theminershaven.org
+Miners Haven Miner 2.11  -  theminershaven.org
 =============================================
 
 COINS
-  On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)
+  On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   VRSC (Verus, VerusHash)
   On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more
   On GPU and/or CPU:           QTC (QPoW)
@@ -35,10 +35,11 @@ COMMAND LINE (mhminer.exe)
   mhminer.exe --coin zano --bench 20        (GPU speed test)
   mhminer.exe --coin prl --bench 20         (Pearl speed test, NVIDIA RTX)
   mhminer.exe --coin north --wallet YOUR_NORTH_ADDRESS --worker rig1
+  mhminer.exe --coin vrsc --wallet YOUR_VERUS_ADDRESS --worker rig1
   mhminer.exe --coin qrl --bench 20         (CPU speed test)
 
   Options:
-    --coin X      qrl, qtc, abrs, firo, zano, prl, erg, xbtc, north
+    --coin X      qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals

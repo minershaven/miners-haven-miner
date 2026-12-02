@@ -91,7 +91,7 @@ pub const COINS: &[Coin] = &[
     Coin { id: "erg", symbol: "ERG", name: "Ergo", algo: Algo::Autolykos, port: 3141, us: true, mh: true },
     Coin { id: "xbtc", symbol: "XBTC", name: "Bitcoin Knots Cash", algo: Algo::Blake2b, port: 3441, us: true, mh: true },
     Coin { id: "north", symbol: "NORTH", name: "TrueNorth", algo: Algo::RandomNorth, port: 3321, us: true, mh: true },
-    Coin { id: "vrsc", symbol: "VRSC", name: "Verus", algo: Algo::VerusHash, port: 3531, us: true, mh: false },
+    Coin { id: "vrsc", symbol: "VRSC", name: "Verus", algo: Algo::VerusHash, port: 3531, us: true, mh: true },
 ];
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
@@ -444,7 +444,7 @@ mod port_tests {
     /// The ports the Miners Haven servers listen on (PPLNS; SOLO is +10, high difficulty +1).
     #[test]
     fn ports_match_the_pools() {
-        let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("firo", 3121), ("zano", 3061), ("prl", 3001),
+        let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
             ("erg", 3141), ("xbtc", 3441), ("north", 3321)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");

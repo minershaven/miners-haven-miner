@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "mhminer"
-version = "2.10.1"
+version = "2.11.0"
 dependencies = [
  "base64 0.21.7",
  "bincode",

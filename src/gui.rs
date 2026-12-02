@@ -321,6 +321,7 @@ fn wallet_warning(coin: &str, w: &str) -> Option<String> {
     match coin {
         "qrl" if !w.starts_with('Q') => Some("That doesn't look like a QRL address (they start with Q).".into()),
         "north" if !w.starts_with("north1") => Some("That doesn't look like a TrueNorth address (they start with north1).".into()),
+        "vrsc" if !w.starts_with('R') => Some("That doesn't look like a Verus address (they start with R).".into()),
         "erg" if !w.starts_with('9') || w.len() != 51 => Some("That doesn't look like an Ergo address (51 characters, starting with 9).".into()),
         _ => None,
     }
