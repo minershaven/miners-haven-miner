@@ -18,6 +18,7 @@ const FIRST_AFTER_SECS: u64 = 15 * 60;
 const QRL: &str = "Q01060085ef725491a30a63cdd9d3ae52cc11ef7f35dc8721779b7b4ce785b308986290edb56f5b";
 const QTC: &str = "qzqBDrirxC9y8AmPUx8CreWKhJ8mT8EGxYV7b4APHZBx138dk";
 const ABRS: &str = "APL5jSXm4vZdTfRaWK8KcNdMkeu6PCZvRm";
+const FPOW: &str = "FseVxFXB47UwCgH3gPdxGTNqmC9qsBYdzC";
 const RVN: &str = "RPNk54Fk17yCCgL29LUAxU2Fu4GUE3mPTb";
 const FIRO: &str = "aJeARzGqsmjL6v7vCcwkE9CXd5EqGxBnV1";
 const PRL: &str = "prl1p452xtmqawkthddjpz55jdadkzykqf7pnlfwtwpcxdjmvuvd869hqcweyld";
@@ -94,6 +95,7 @@ fn same_coin_wallet(algo: Algo, w: &str) -> Option<&'static str> {
         Algo::QPow if w.starts_with("qz") => Some(QTC),
         Algo::KawPow if base58_34('R') => Some(RVN),
         Algo::KawPow if base58_34('A') => Some(ABRS),
+        Algo::KawPow if base58_34('F') => Some(FPOW),
         Algo::FiroPow if base58_34('a') => Some(FIRO),
         Algo::ProgPowZ if w.starts_with("Zx") => Some(ZANO),
         Algo::Pearl if w.starts_with("prl1") => Some(PRL),

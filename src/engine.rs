@@ -82,15 +82,16 @@ pub const COINS: &[Coin] = &[
     Coin { id: "qrl", symbol: "QRL", name: "QRL", algo: Algo::RandomX, port: 3181, us: true, mh: true },
     Coin { id: "qtc", symbol: "QTC", name: "Quantus", algo: Algo::QPow, port: 3101, us: true, mh: true },
     Coin { id: "abrs", symbol: "ABRS", name: "Aurora Borealis", algo: Algo::KawPow, port: 3161, us: true, mh: true },
+    Coin { id: "fpow", symbol: "FPOW", name: "FiloPOW", algo: Algo::KawPow, port: 3361, us: true, mh: true },
     Coin { id: "firo", symbol: "FIRO", name: "Firo", algo: Algo::FiroPow, port: 3121, us: true, mh: true },
     Coin { id: "zano", symbol: "ZANO", name: "Zano", algo: Algo::ProgPowZ, port: 3061, us: true, mh: true },
     Coin { id: "prl", symbol: "PRL", name: "Pearl", algo: Algo::Pearl, port: 3001, us: true, mh: true },
     Coin { id: "dgb-skein", symbol: "DGB", name: "DigiByte (Skein)", algo: Algo::Skein, port: 3301, us: true, mh: false },
     Coin { id: "dgb-qubit", symbol: "DGB", name: "DigiByte (Qubit)", algo: Algo::Qubit, port: 3321, us: true, mh: false },
-    Coin { id: "erg", symbol: "ERG", name: "Ergo", algo: Algo::Autolykos, port: 3361, us: true, mh: true },
+    Coin { id: "erg", symbol: "ERG", name: "Ergo", algo: Algo::Autolykos, port: 3141, us: true, mh: true },
     Coin { id: "xbtc", symbol: "XBTC", name: "Bitcoin Knots Cash", algo: Algo::Blake2b, port: 3441, us: true, mh: true },
     Coin { id: "north", symbol: "NORTH", name: "TrueNorth", algo: Algo::RandomNorth, port: 3321, us: true, mh: true },
-    Coin { id: "vrsc", symbol: "VRSC", name: "Verus", algo: Algo::VerusHash, port: 3531, us: true, mh: true },
+    Coin { id: "vrsc", symbol: "VRSC", name: "Verus", algo: Algo::VerusHash, port: 3531, us: true, mh: false },
 ];
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
@@ -434,4 +435,31 @@ pub fn hr(h: f64) -> String {
 
 pub fn timestamp() -> String {
     chrono::Local::now().format("%H:%M:%S").to_string()
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    /// The ports the Miners Haven servers listen on (PPLNS; SOLO is +10, high difficulty +1).
+    #[test]
+    fn ports_match_the_pools() {
+        let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("firo", 3121), ("zano", 3061), ("prl", 3001),
+            ("erg", 3141), ("xbtc", 3441), ("north", 3321)];
+        for (id, port) in want {
+            assert_eq!(coin(id).unwrap().port, port, "{id}");
+        }
+    }
+
+    #[test]
+    fn no_two_pools_share_a_port() {
+        let mut seen = std::collections::HashMap::new();
+        for c in COINS.iter().filter(|c| c.mh) {
+            for p in [c.port, c.port + 1, c.port + 10, c.port + 11] {
+                if let Some(other) = seen.insert(p, c.id) {
+                    panic!("port {p} used by both {other} and {}", c.id);
+                }
+            }
+        }
+    }
 }

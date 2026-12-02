@@ -3,7 +3,7 @@ Miners Haven Miner 2.10  -  theminershaven.org
 
 COINS
   On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)
-  On your graphics card (GPU): ABRS (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
+  On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more
   On GPU and/or CPU:           QTC (QPoW)
   On your graphics card (GPU): DGB Skein / Qubit - other pools only (Miners Haven closed those pools)

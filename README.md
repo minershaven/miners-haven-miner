@@ -15,6 +15,7 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | Pearl (PRL) | Pearl | NVIDIA RTX 30-series or newer |
 | Quantus (QTC) | QPoW | GPU or CPU |
 | ABRS | KawPoW | GPU |
+| FiloPOW (FPOW) | KawPoW | GPU |
 | Firo (FIRO) | FiroPoW | GPU |
 | Zano (ZANO) | ProgPowZ | GPU |
 | QRL | RandomX | CPU |
