@@ -21,5 +21,6 @@ pub mod rx;
 pub mod rxminer;
 pub mod sph;
 pub mod stratum;
+pub mod switcher;
 pub mod verus;
 pub mod verusminer;

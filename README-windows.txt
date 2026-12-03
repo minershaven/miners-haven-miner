@@ -1,4 +1,4 @@
-Miners Haven Miner 2.11  -  theminershaven.org
+Miners Haven Miner 2.12  -  theminershaven.org
 =============================================
 
 COINS
@@ -16,6 +16,19 @@ DESKTOP APP
   START MINING. For GPU coins, tick the graphics cards to use. Settings are remembered.
   Pool: "Miners Haven" picks the right port for you. "Other pool" mines anywhere: choose the
   algorithm, then fill in the pool address, your wallet (or username) and the password.
+
+PROFIT SWITCHING (new in 2.12)
+  In the app pick "Profit switch" instead of "One coin", paste payout addresses for the coins you want, and
+  press START MINING. The miner checks prices every 5 minutes and mines whichever coin pays the most on your
+  hardware; it moves when another coin pays at least 5% more and the current one has run 10 minutes.
+  "Each device on its own": the processor and every graphics card pick their own coin.
+  "Whole rig, one coin": the whole computer mines the same coin.
+  The first start runs a short speed test (20 s) per algorithm and device; results are saved in bench.json
+  next to the settings and improved from the real speed while mining.
+  Coins without a market price (ABRS, FPOW, XBTC, NORTH) are not switched to. Exchange account (ticker:address)
+  is used for coins without an address on the pools that pay exchange accounts.
+  Command line: mhminer.exe --switch --addr qrl=Q... --addr zano=Z... --addr firo=a... --worker rig1
+                (add --switch-mode rig for one coin on the whole computer, --exchange btc:bc1q... optional)
 
 DEV FEE
   Mining on Miners Haven pools is free: no dev fee at all.
@@ -39,6 +52,8 @@ COMMAND LINE (mhminer.exe)
   mhminer.exe --coin qrl --bench 20         (CPU speed test)
 
   Options:
+    --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
+                  --exchange ticker:address
     --coin X      qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)

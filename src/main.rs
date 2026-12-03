@@ -55,6 +55,25 @@ struct Args {
     #[arg(long = "gpu")]
     gpus: Vec<usize>,
 
+    /// Profit switching: mine whichever Miners Haven coin pays the most, from the coins you give addresses for
+    /// (--addr) or your exchange account (--exchange). --coin and --wallet are then not needed.
+    #[arg(long)]
+    switch: bool,
+
+    /// With --switch: "devices" lets the processor and each graphics card pick their own coin, "rig" mines one
+    /// coin on the whole computer
+    #[arg(long, default_value = "devices")]
+    switch_mode: String,
+
+    /// With --switch: a payout address for a coin, e.g. --addr qrl=Q0105... --addr zano=ZxD... (repeat)
+    #[arg(long = "addr")]
+    addrs: Vec<String>,
+
+    /// With --switch: exchange account "ticker:address" (e.g. btc:bc1q...), paid through ChangeNOW on the pools that
+    /// support it, for coins you gave no address for
+    #[arg(long)]
+    exchange: Option<String>,
+
     /// Light mode: 256 MB instead of 2 GB RAM, but several times slower
     #[arg(long)]
     light: bool,
@@ -103,6 +122,10 @@ fn main() {
     }
 
     let hp = hugepages::setup();
+    if args.switch {
+        run_switch(&args, log);
+        return;
+    }
     let cpu = rx::cpu_flags();
     let cores = num_cpus::get();
     // Quantus on a PC with a GPU: the GPU does the work unless --threads asks for CPU threads too
@@ -216,6 +239,42 @@ fn main() {
     };
     let cfg = Config { algo: coin.algo, pools, login, pass: args.pass.clone(), threads, light: args.light, gpus: args.gpus.clone() };
     let _engine = Engine::start(cfg, log);
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
+fn run_switch(args: &Args, log: Log) {
+    use mhminer::switcher::{Mode, SwitchConfig, Switcher};
+    let mut wallets = std::collections::BTreeMap::new();
+    for a in &args.addrs {
+        let Some((coin, addr)) = a.split_once('=') else {
+            eprintln!("--addr wants coin=address, e.g. --addr qrl=Q0105...  (got '{a}')");
+            std::process::exit(2);
+        };
+        let Some(c) = engine::coin(coin.trim()).filter(|c| c.mh) else {
+            eprintln!("--addr: unknown coin '{coin}'");
+            std::process::exit(2);
+        };
+        wallets.insert(c.id.to_string(), addr.trim().to_string());
+    }
+    if let (Some(w), Some(c)) = (&args.wallet, engine::coin(&args.coin)) {
+        wallets.entry(c.id.to_string()).or_insert_with(|| w.clone());
+    }
+    if wallets.is_empty() && args.exchange.is_none() {
+        eprintln!("Profit switching needs payout addresses: --addr coin=address (repeat), and/or --exchange ticker:address");
+        std::process::exit(2);
+    }
+    let threads = args.threads.unwrap_or_else(engine::default_threads);
+    let mode = Mode::parse(&args.switch_mode);
+    println!(" profit switching: {}", if mode == Mode::Rig { "one coin for the whole computer" } else { "processor and each graphics card on their own" });
+    println!(" checks prices every 5 minutes; switches when another coin pays 5% more and the current one has run 10 minutes");
+    println!();
+    let cfg = SwitchConfig {
+        mode, wallets, exchange: args.exchange.clone(), worker: args.worker.clone(), solo: args.solo, large: args.large,
+        region: engine::Region::parse(&args.region), threads, light: args.light, gpus: args.gpus.clone(),
+    };
+    let _sw = Switcher::start(cfg, log);
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
     }

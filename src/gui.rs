@@ -5,6 +5,7 @@
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke};
 use mhminer::engine::{self, hr, Config, Engine, Log};
 use mhminer::hugepages::{self, Status};
+use mhminer::switcher::{self, Switcher};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::Ordering;
@@ -75,6 +76,12 @@ struct Settings {
     region: String,
     /// algorithm id (see ALGOS) used with "Other pool"
     other_algo: String,
+    /// profit switching between the Miners Haven coins instead of one coin
+    switch: bool,
+    /// "devices" (processor and each card pick their own coin) or "rig" (one coin for the whole computer)
+    switch_mode: String,
+    /// exchange account "ticker:address" for coins without an address (pools that pay exchange accounts)
+    exchange: String,
 }
 
 impl Default for Settings {
@@ -98,6 +105,9 @@ impl Default for Settings {
             gpus: Vec::new(),
             region: "auto".into(),
             other_algo: String::new(),
+            switch: false,
+            switch_mode: "devices".into(),
+            exchange: String::new(),
         }
     }
 }
@@ -148,6 +158,9 @@ impl Settings {
     fn other(&self) -> bool {
         self.pool_mode == "other"
     }
+    fn switching(&self) -> bool {
+        !self.other() && self.switch
+    }
     fn save(&self) {
         let p = settings_path();
         if let Some(d) = p.parent() {
@@ -182,6 +195,9 @@ impl Settings {
 struct App {
     s: Settings,
     engine: Option<Engine>,
+    switcher: Option<Switcher>,
+    /// last profit.json, for notes in the payout address list
+    profit: Arc<Mutex<Option<std::collections::HashMap<String, switcher::Profit>>>>,
     logs: Arc<Mutex<VecDeque<String>>>,
     hp: Status,
     cores: usize,
@@ -202,6 +218,8 @@ impl App {
         let mut app = App {
             s: Settings::load(),
             engine: None,
+            switcher: None,
+            profit: Arc::new(Mutex::new(None)),
             logs,
             hp,
             cores: num_cpus::get(),
@@ -219,6 +237,14 @@ impl App {
         }
         if app.gpus.is_empty() {
             app.log("no OpenCL graphics card found (GPU coins need an NVIDIA or AMD driver)");
+        }
+        {
+            let p = app.profit.clone();
+            std::thread::spawn(move || {
+                if let Ok(v) = switcher::fetch_profit() {
+                    *p.lock().unwrap() = Some(v);
+                }
+            });
         }
         let autostart = std::env::args().any(|a| a == "--autostart");
         if autostart || app.s.start_on_open {
@@ -244,6 +270,10 @@ impl App {
 
     fn start(&mut self) {
         self.error = None;
+        if self.s.switching() {
+            self.start_switching();
+            return;
+        }
         let algo = self.s.algo();
         let name = if self.s.other() { algo.name().to_string() } else { self.s.coin().symbol.to_string() };
         let (pools, login, pass): (Vec<String>, String, String) = if self.s.other() {
@@ -304,16 +334,59 @@ impl App {
         self.engine = Some(Engine::start(cfg, self.logger()));
     }
 
+    fn start_switching(&mut self) {
+        let wallets: BTreeMap<String, String> = self.s.wallets.iter()
+            .filter(|(id, w)| !w.trim().is_empty() && engine::coin(id).map(|c| c.mh).unwrap_or(false))
+            .map(|(id, w)| (id.clone(), w.trim().to_string())).collect();
+        for (id, w) in &wallets {
+            if let Some(e) = wallet_warning(id, w) {
+                self.error = Some(e);
+                return;
+            }
+        }
+        let exchange = Some(self.s.exchange.trim().to_lowercase()).filter(|e| !e.is_empty());
+        if let Some(e) = &exchange {
+            let ok = e.split_once(':').map(|(t, a)| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphanumeric()) && a.len() >= 20).unwrap_or(false);
+            if !ok {
+                self.error = Some("The exchange account should look like ticker:address, e.g. btc:bc1q...".into());
+                return;
+            }
+        }
+        if wallets.is_empty() && exchange.is_none() {
+            self.error = Some("Enter a wallet address for at least one coin.".into());
+            return;
+        }
+        let none_ticked = self.s.gpus == vec![usize::MAX];
+        let gpus: Vec<usize> = if none_ticked { vec![usize::MAX] } else { self.s.gpus.clone() };
+        if self.s.threads == 0 && (none_ticked || self.gpus.is_empty()) {
+            self.error = Some("Pick at least one CPU thread or a graphics card.".into());
+            return;
+        }
+        let mode = switcher::Mode::parse(&self.s.switch_mode);
+        let cfg = switcher::SwitchConfig {
+            mode, wallets, exchange, worker: self.s.worker.clone(), solo: self.s.solo, large: self.s.large,
+            region: engine::Region::parse(&self.s.region), threads: self.s.threads, light: self.s.light, gpus,
+        };
+        self.s.save();
+        self.log(&format!("starting profit switching ({})", if mode == switcher::Mode::Rig { "whole rig" } else { "each device on its own" }));
+        self.switcher = Some(Switcher::start(cfg, self.logger()));
+    }
+
     fn stop(&mut self) {
         if let Some(mut e) = self.engine.take() {
             self.log("stopping...");
             e.stop();
             self.log("stopped");
         }
+        if let Some(mut sw) = self.switcher.take() {
+            self.log("stopping...");
+            sw.stop();
+            self.log("stopped");
+        }
     }
 
     fn running(&self) -> bool {
-        self.engine.is_some()
+        self.engine.is_some() || self.switcher.is_some()
     }
 }
 
@@ -446,6 +519,10 @@ fn card(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
         });
 }
 
+fn usd(v: f64) -> String {
+    if v <= 0.0 { "-".into() } else if v >= 1.0 { format!("${v:.2}") } else if v >= 0.01 { format!("${v:.3}") } else if v >= 0.0001 { format!("${v:.4}") } else { "<$0.0001".into() }
+}
+
 fn uptime(d: Duration) -> String {
     let s = d.as_secs();
     if s >= 3600 { format!("{}h {:02}m", s / 3600, (s / 60) % 60) } else { format!("{}m {:02}s", s / 60, s % 60) }
@@ -479,6 +556,11 @@ impl eframe::App for App {
                     ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(11.5).color(MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (txt, col) = match &self.engine {
+                            None if self.switcher.is_some() => {
+                                let st = self.switcher.as_ref().unwrap().status.lock().unwrap().phase.clone();
+                                let col = if st == "mining" { GREEN } else { WARN };
+                                (format!("Profit switching: {st}"), col)
+                            }
                             None => ("Stopped".to_string(), MUTED),
                             Some(e) => {
                                 let st = e.stats.status.lock().unwrap().clone();
@@ -523,7 +605,7 @@ impl eframe::App for App {
                         ui.label(RichText::new(e).color(RED));
                     }
                     let wallet = self.s.wallet().trim();
-                    if !wallet.is_empty() && !self.s.other() {
+                    if !wallet.is_empty() && !self.s.other() && !self.s.switching() {
                         let url = format!("{SITE}/#/miner/{}/{}", self.s.pool_id(), wallet);
                         ui.vertical_centered(|ui| {
                             if ui.link(RichText::new("View my stats on theminershaven.org").size(12.5).color(ACCENT)).clicked() {
@@ -545,7 +627,7 @@ impl eframe::App for App {
         // ---------- dashboard ----------
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(18)))
-            .show(ui, |ui| self.dashboard_ui(ui));
+            .show(ui, |ui| if self.switcher.is_some() { self.switch_dashboard_ui(ui) } else { self.dashboard_ui(ui) });
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -570,7 +652,18 @@ impl App {
         if self.s.other() {
             self.other_pool_ui(ui);
         } else {
-            self.our_pool_ui(ui);
+            section(ui, "Mining");
+            segmented(ui, &mut self.s.switch, &[(false, "One coin".to_string(), true), (true, "Profit switch".to_string(), true)], 30.0);
+            if self.s.switch {
+                self.switch_ui(ui);
+            } else {
+                self.our_pool_ui(ui);
+            }
+        }
+
+        if self.s.switching() {
+            self.switch_devices_ui(ui);
+            return;
         }
 
         let algo = self.s.algo();
@@ -685,6 +778,158 @@ impl App {
 
         section(ui, "Worker name");
         input(ui, &mut self.s.worker, "rig1");
+    }
+
+    /// Profit switching: payout addresses for the coins to switch between, and how to split the computer.
+    fn switch_ui(&mut self, ui: &mut egui::Ui) {
+        hint(ui, "Mines whichever coin pays the most on your hardware, checking prices every 5 minutes.");
+
+        section(ui, "Switch");
+        segmented(ui, &mut self.s.switch_mode, &[
+            ("devices".to_string(), "Each device\non its own".to_string(), true),
+            ("rig".to_string(), "Whole rig\none coin".to_string(), true),
+        ], 42.0);
+        hint(ui, if self.s.switch_mode == "rig" {
+            "The whole computer mines one coin at a time."
+        } else {
+            "The processor and every graphics card pick their own best coin."
+        });
+
+        section(ui, "Payout addresses");
+        hint(ui, "Only coins with an address are mined. Leave a coin empty to skip it.");
+        let profit = self.profit.lock().unwrap().clone();
+        for c in engine::COINS.iter().filter(|c| c.mh) {
+            let tag = if c.algo.gpu() || c.algo.gpu_capable() { "GPU" } else { "CPU" };
+            let name = if c.name.eq_ignore_ascii_case(c.symbol) { String::new() } else { format!("  ·  {}", c.name) };
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{}{name}  ({tag})", c.symbol)).size(12.0).color(SOFT));
+                if let Some(why) = profit.as_ref().and_then(|p| p.get(c.id)).and_then(|p| p.excluded.clone()) {
+                    ui.label(RichText::new(format!("- {why}, skipped for now")).size(11.0).color(MUTED));
+                }
+            });
+            let w = self.s.wallets.entry(c.id.to_string()).or_default();
+            input(ui, w, "address (optional)");
+        }
+
+        section(ui, "Exchange account (optional)");
+        input(ui, &mut self.s.exchange, "btc:bc1q...");
+        hint(ui, "Paid in another coin through ChangeNOW, on the pools that support it, for coins without an address above.");
+
+        section(ui, "Location");
+        segmented(ui, &mut self.s.region, &[
+            ("auto".to_string(), "Auto".to_string(), true),
+            ("us".to_string(), "US".to_string(), true),
+            ("eu".to_string(), "EU".to_string(), true),
+        ], 30.0);
+
+        section(ui, "Payout");
+        segmented(ui, &mut self.s.solo, &[(false, "PPLNS".to_string(), true), (true, "SOLO".to_string(), true)], 30.0);
+
+        section(ui, "Worker name");
+        input(ui, &mut self.s.worker, "rig1");
+    }
+
+    /// Processor threads and cards for profit switching.
+    fn switch_devices_ui(&mut self, ui: &mut egui::Ui) {
+        section(ui, &format!("CPU threads  ({} available)", self.cores));
+        ui.spacing_mut().slider_width = ui.available_width() - 56.0;
+        ui.add(egui::Slider::new(&mut self.s.threads, 0..=self.cores));
+        hint(ui, "0 leaves the processor out.");
+        section(ui, "Graphics cards");
+        if self.gpus.is_empty() {
+            ui.label(RichText::new("No OpenCL GPU found - only processor coins will be mined.").color(WARN));
+        }
+        let ticked = |sel: &Vec<usize>, i: usize| sel.is_empty() || (sel.contains(&i) && *sel != vec![usize::MAX]);
+        for g in self.gpus.clone() {
+            let mut on = ticked(&self.s.gpus, g.index);
+            if ui.checkbox(&mut on, format!("GPU{}  {}  ({:.0} GB)", g.index, g.name, g.memory as f64 / 1073741824.0)).changed() {
+                let mut sel: Vec<usize> = if self.s.gpus.is_empty() { self.gpus.iter().map(|x| x.index).collect() } else { self.s.gpus.clone() };
+                sel.retain(|x| *x != usize::MAX);
+                if on { if !sel.contains(&g.index) { sel.push(g.index); } } else { sel.retain(|x| *x != g.index); }
+                sel.sort();
+                self.s.gpus = if sel.len() == self.gpus.len() { vec![] } else if sel.is_empty() { vec![usize::MAX] } else { sel };
+            }
+        }
+        ui.add_space(10.0);
+        ui.checkbox(&mut self.s.start_on_open, "Start mining when the app opens");
+        egui::CollapsingHeader::new(RichText::new("Advanced").color(SOFT))
+            .default_open(self.s.large || self.s.light)
+            .show(ui, |ui| {
+                ui.checkbox(&mut self.s.large, "Large rig / rental ports (higher start difficulty)");
+                ui.checkbox(&mut self.s.light, "Light mode for RandomX coins: 256 MB RAM instead of 2 GB (much slower)");
+            });
+    }
+
+    /// While profit switching: what each part of the computer mines and earns.
+    fn switch_dashboard_ui(&mut self, ui: &mut egui::Ui) {
+        let st = self.switcher.as_ref().map(|s| s.status.lock().unwrap().clone()).unwrap_or_default();
+        let total: f64 = st.slots.iter().map(|s| s.usd_day).sum();
+        let (acc, rej) = st.slots.iter().filter_map(|s| s.stats.as_ref())
+            .fold((0, 0), |a, s| (a.0 + s.accepted.load(Ordering::Relaxed), a.1 + s.rejected.load(Ordering::Relaxed)));
+        let coins: Vec<String> = st.slots.iter().filter(|s| !s.symbol.is_empty()).map(|s| s.symbol.clone()).collect();
+        let mut uniq = coins.clone();
+        uniq.dedup();
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+        ui.columns(4, |c| {
+            card(&mut c[0], "Earning (est.)", if total > 0.0 { format!("{} /day", usd(total)) } else { "-".into() }, ACCENT);
+            card(&mut c[1], "Accepted", acc.to_string(), GREEN);
+            card(&mut c[2], "Rejected", rej.to_string(), if rej > 0 { RED } else { TEXT });
+            card(&mut c[3], "Mining", if uniq.is_empty() { st.phase.clone() } else { uniq.join(" + ") }, TEXT);
+        });
+        egui::Frame::new()
+            .fill(SURFACE)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new("PROFIT SWITCHING").font(sb(10.5)).color(MUTED).extra_letter_spacing(0.7));
+                if st.slots.is_empty() {
+                    ui.label(RichText::new(capitalize(&st.phase)).color(SOFT));
+                }
+                egui::Grid::new("slots").num_columns(5).spacing(egui::vec2(18.0, 6.0)).show(ui, |ui| {
+                    for h in ["Device", "Mining", "Hashrate", "Earning /day", "Next best"] {
+                        ui.label(RichText::new(h).size(11.5).color(MUTED));
+                    }
+                    ui.end_row();
+                    for s in &st.slots {
+                        let rate = s.stats.as_ref().map(|x| *x.hashrate.lock().unwrap()).unwrap_or(0.0);
+                        let next = s.table.iter().find(|x| x.0 != s.symbol).map(|x| format!("{} {}", x.0, usd(x.1))).unwrap_or_else(|| "-".into());
+                        ui.label(RichText::new(s.name.to_uppercase()).font(sb(13.0)).color(TEXT));
+                        ui.label(RichText::new(if s.symbol.is_empty() { "-".to_string() } else { s.symbol.clone() }).font(sb(13.0)).color(ACCENT));
+                        ui.label(RichText::new(hr(rate)).monospace().color(SOFT));
+                        ui.label(RichText::new(usd(s.usd_day)).monospace().color(GREEN));
+                        ui.label(RichText::new(next).size(12.0).color(MUTED));
+                        ui.end_row();
+                    }
+                });
+                if let Some(t) = st.last_check {
+                    let left = switcher::CHECK_EVERY.saturating_sub(t.elapsed());
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Next price check in {}:{:02}. Switches when another coin pays 5% more and the current one has run 10 minutes.",
+                        left.as_secs() / 60, left.as_secs() % 60)).size(11.5).color(MUTED));
+                }
+            });
+        egui::Frame::new()
+            .fill(INPUT)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(ui.available_height());
+                ui.label(RichText::new("LOG").font(sb(10.5)).color(MUTED).extra_letter_spacing(0.7));
+                egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                    let logs = self.logs.lock().unwrap();
+                    for l in logs.iter() {
+                        let col = if l.contains("accepted") { GREEN } else if l.contains("rejected") || l.contains("lost") || l.contains("could not") {
+                            RED
+                        } else if l.contains("switching") || l.contains("benchmark") { ACCENT } else { SOFT };
+                        ui.label(RichText::new(l).monospace().size(12.0).color(col));
+                    }
+                });
+            });
     }
 
     /// Any other pool: only what the pool asks for.
