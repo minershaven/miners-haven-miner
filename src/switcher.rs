@@ -511,7 +511,14 @@ fn run(cfg: SwitchConfig, log: Log, stop: Arc<AtomicBool>, status: Arc<Mutex<Sta
                 }
                 let ec = engine_config(slot, coin, &login, &cfg, &mut pings);
                 log(&format!("[{}] {} on {}", slot.name, coin.symbol, ec.pools.join(", ")));
-                running[i] = Some(Running { coin, usd_day: value, since: Instant::now(), engine: Engine::start(ec, log.clone()) });
+                // the engine's own lines carry the slot name, so "share accepted" says which device found it
+                let slot_log: Log = if slots.len() > 1 {
+                    let (inner, tag) = (log.clone(), format!("[{}] ", slot.name));
+                    Arc::new(move |m: &str| inner(&format!("{tag}{m}")))
+                } else {
+                    log.clone()
+                };
+                running[i] = Some(Running { coin, usd_day: value, since: Instant::now(), engine: Engine::start(ec, slot_log) });
             } else if let Some(r) = running[i].as_mut() {
                 r.usd_day = cur_value;
             }
