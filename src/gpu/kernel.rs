@@ -202,7 +202,7 @@ pub fn search_source(v: &Variant, prog_seed: u64) -> String {
 
     // first and final keccak per variant
     let (seed_fill, seed_out, final_fill) = match v.kind {
-        Kind::Kaw => (
+        Kind::Kaw | Kind::Evr => (
             "for (int i = 10; i < 25; i++) st[i] = KAWPOW_PAD[i - 10];",
             "seed_lo = st[0]; seed_hi = st[1];",
             "for (int i = 0; i < 8; i++) st[i] = seed8[i]; for (int i = 0; i < 8; i++) st[8 + i] = digest[i]; for (int i = 16; i < 25; i++) st[i] = KAWPOW_PAD[i - 16];",
@@ -218,10 +218,11 @@ pub fn search_source(v: &Variant, prog_seed: u64) -> String {
             "for (int i = 0; i < 8; i++) st[i] = header[i]; st[8] = seed_lo; st[9] = seed_hi; for (int i = 0; i < 8; i++) st[10 + i] = digest[i]; for (int i = 18; i < 25; i++) st[i] = 0;",
         ),
     };
+    let pad = super::progpow::pad(v.kind).iter().map(|x| format!("0x{x:02X}")).collect::<Vec<_>>().join(", ");
 
     format!(
         r#"{COMMON}
-__constant uint KAWPOW_PAD[15] = {{ 0x72, 0x41, 0x56, 0x45, 0x4E, 0x43, 0x4F, 0x49, 0x4E, 0x4B, 0x41, 0x57, 0x50, 0x4F, 0x57 }};
+__constant uint KAWPOW_PAD[15] = {{ {pad} }};
 
 #define GROUP_SIZE {GROUP_SIZE}
 #define MAX_RESULTS {MAX_RESULTS}

@@ -18,6 +18,7 @@ pub enum Algo {
     RandomX,
     QPow,
     KawPow,
+    EvrProgPow,
     FiroPow,
     ProgPowZ,
     /// Pearl proof of useful work (matrix multiplication)
@@ -42,6 +43,7 @@ impl Algo {
             Algo::RandomX => "RandomX",
             Algo::QPow => "QPoW (Poseidon2)",
             Algo::KawPow => "KawPoW",
+            Algo::EvrProgPow => "EvrProgPoW",
             Algo::FiroPow => "FiroPoW",
             Algo::ProgPowZ => "ProgPowZ",
             Algo::Pearl => "pearlhash",
@@ -55,7 +57,7 @@ impl Algo {
     }
     /// GPU only (no CPU mining)
     pub fn gpu(self) -> bool {
-        matches!(self, Algo::KawPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b)
+        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b)
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
@@ -84,6 +86,7 @@ pub const COINS: &[Coin] = &[
     Coin { id: "abrs", symbol: "ABRS", name: "Aurora Borealis", algo: Algo::KawPow, port: 3161, us: true, mh: true },
     Coin { id: "fpow", symbol: "FPOW", name: "FiloPOW", algo: Algo::KawPow, port: 3361, us: true, mh: true },
     Coin { id: "firo", symbol: "FIRO", name: "Firo", algo: Algo::FiroPow, port: 3121, us: true, mh: true },
+    Coin { id: "evr", symbol: "EVR", name: "Evrmore", algo: Algo::EvrProgPow, port: 3381, us: true, mh: true },
     Coin { id: "zano", symbol: "ZANO", name: "Zano", algo: Algo::ProgPowZ, port: 3061, us: true, mh: true },
     Coin { id: "prl", symbol: "PRL", name: "Pearl", algo: Algo::Pearl, port: 3001, us: true, mh: true },
     Coin { id: "dgb-skein", symbol: "DGB", name: "DigiByte (Skein)", algo: Algo::Skein, port: 3301, us: true, mh: false },
@@ -349,7 +352,7 @@ impl Engine {
         let backend = match cfg.algo {
             Algo::RandomX => crate::rxminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::QPow => crate::qtcminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::KawPow | Algo::FiroPow | Algo::ProgPowZ => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Pearl => crate::pearlminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Skein | Algo::Qubit => crate::dgbminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Autolykos => crate::ergominer::start(&cfg, route.clone(), stats.clone(), log.clone()),

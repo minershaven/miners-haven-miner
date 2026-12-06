@@ -1,9 +1,10 @@
-Miners Haven Miner 2.12  -  theminershaven.org
+Miners Haven Miner 2.13  -  theminershaven.org
 =============================================
 
 COINS
   On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   VRSC (Verus, VerusHash)
   On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
+  On your graphics card (GPU): EVR (Evrmore, EvrProgPoW) - needs 6 GB of graphics memory or more
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more
   On GPU and/or CPU:           QTC (QPoW)
   On your graphics card (GPU): DGB Skein / Qubit - other pools only (Miners Haven closed those pools)
@@ -54,7 +55,7 @@ COMMAND LINE (mhminer.exe)
   Options:
     --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
                   --exchange ticker:address
-    --coin X      qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc
+    --coin X      qrl, qtc, abrs, fpow, firo, evr, zano, prl, erg, xbtc, north, vrsc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals

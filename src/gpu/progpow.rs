@@ -10,6 +10,8 @@ use sha3::{Digest, Keccak256, Keccak512};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Kaw,
+    /// Evrmore's EvrProgPoW: KawPoW with its own padding ("EVRMORE-PROGPOW"), 12000-block epochs and a 3 GB first DAG
+    Evr,
     Firo,
     Z,
 }
@@ -31,6 +33,10 @@ pub const KAWPOW: Variant = Variant {
     kind: Kind::Kaw, epoch_length: 7500, full_init: 1 << 30, full_growth: 1 << 23, parents: 512,
     period: 3, cnt_cache: 11, cnt_math: 18,
 };
+pub const EVRPROGPOW: Variant = Variant {
+    kind: Kind::Evr, epoch_length: 12000, full_init: 3 << 30, full_growth: 1 << 23, parents: 512,
+    period: 3, cnt_cache: 11, cnt_math: 18,
+};
 pub const FIROPOW: Variant = Variant {
     kind: Kind::Firo, epoch_length: 1300, full_init: (1 << 30) + (1 << 29), full_growth: 1 << 23, parents: 512,
     period: 1, cnt_cache: 11, cnt_math: 18,
@@ -49,6 +55,13 @@ const FNV_PRIME: u32 = 0x01000193;
 const FNV_OFFSET: u32 = 0x811c9dc5;
 
 const RAVENCOIN_KAWPOW: [u32; 15] = [0x72, 0x41, 0x56, 0x45, 0x4E, 0x43, 0x4F, 0x49, 0x4E, 0x4B, 0x41, 0x57, 0x50, 0x4F, 0x57];
+/// "EVRMORE-PROGPOW"
+pub const EVRMORE_PROGPOW: [u32; 15] = [0x45, 0x56, 0x52, 0x4D, 0x4F, 0x52, 0x45, 0x2D, 0x50, 0x52, 0x4F, 0x47, 0x50, 0x4F, 0x57];
+
+/// The 15-word keccak padding of the KawPoW family.
+pub fn pad(kind: Kind) -> &'static [u32; 15] {
+    if kind == Kind::Evr { &EVRMORE_PROGPOW } else { &RAVENCOIN_KAWPOW }
+}
 
 #[inline]
 pub fn fnv1(u: u32, v: u32) -> u32 {
@@ -464,7 +477,7 @@ pub fn seed_state(kind: Kind, header: &[u32; 8], nonce: u64) -> ([u32; 8], u32, 
     st[8] = nonce as u32;
     st[9] = (nonce >> 32) as u32;
     match kind {
-        Kind::Kaw => st[10..25].copy_from_slice(&RAVENCOIN_KAWPOW),
+        Kind::Kaw | Kind::Evr => st[10..25].copy_from_slice(pad(kind)),
         Kind::Firo => {
             st[10] = 1;
             st[18] = 0x80008081;
@@ -484,10 +497,10 @@ pub fn seed_state(kind: Kind, header: &[u32; 8], nonce: u64) -> ([u32; 8], u32, 
 pub fn final_hash(kind: Kind, header: &[u32; 8], seed8: &[u32; 8], seed_lo: u32, seed_hi: u32, mix: &[u32; 8]) -> [u32; 8] {
     let mut st = [0u32; 25];
     match kind {
-        Kind::Kaw => {
+        Kind::Kaw | Kind::Evr => {
             st[..8].copy_from_slice(seed8);
             st[8..16].copy_from_slice(mix);
-            st[16..25].copy_from_slice(&RAVENCOIN_KAWPOW[..9]);
+            st[16..25].copy_from_slice(&pad(kind)[..9]);
         }
         Kind::Firo => {
             st[..8].copy_from_slice(seed8);
@@ -563,4 +576,31 @@ mod tests {
     fn progpowz() { check(PROGPOWZ, "progpowz.json", 3_000_000); }
     #[test]
     fn firopow_live() { check(FIROPOW, "firopow3.json", 1_413_881); }
+}
+
+#[cfg(test)]
+mod evr_tests {
+    use super::*;
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// Reference values from Miningcore's libevrprogpow (the pool's own EvrProgPoW verifier).
+    #[test]
+    fn evrprogpow_matches_the_pool() {
+        let mut header = [0u8; 32];
+        for (i, b) in header.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(7).wrapping_add(1);
+        }
+        let nonce = 0x0123456789abcdefu64;
+        for (height, fin, mix) in [
+            (100u64, "175dd159a7da663dd27b240cf554dac68208d944f9d4cd4571e6e5e933dc6d00", "e689c9e972270b9f2a8e98d30ade10fd1844413a1031cff21830e8ebc657aa1c"),
+            (2140662, "900d37bb68b2b3062313b59e75db7cfd32e65158af3fd523c48bd2ca310a6a47", "79c77a4f2a20fe0c332c3ab65aa028c3deae7367c992e1f881b7c8a5d60a8dba"),
+        ] {
+            let light = Light::new(EVRPROGPOW, height / EVRPROGPOW.epoch_length);
+            let (f, m) = hash(&light, height, &header, nonce);
+            assert_eq!((hex(&f), hex(&m)), (fin.to_string(), mix.to_string()), "height {height}");
+        }
+    }
 }

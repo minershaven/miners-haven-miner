@@ -27,6 +27,7 @@ pub use cl::list_gpus;
 pub fn variant(algo: Algo) -> Variant {
     match algo {
         Algo::FiroPow => progpow::FIROPOW,
+        Algo::EvrProgPow => progpow::EVRPROGPOW,
         Algo::ProgPowZ => progpow::PROGPOWZ,
         _ => progpow::KAWPOW,
     }
@@ -307,6 +308,7 @@ pub fn bench(algo: Algo, gpus: &[usize], secs: u64, log: Log) -> f64 {
     let v = variant(algo);
     let epoch = match algo {
         Algo::FiroPow => 850,
+        Algo::EvrProgPow => 178,
         Algo::ProgPowZ => 100,
         _ => 180,
     };

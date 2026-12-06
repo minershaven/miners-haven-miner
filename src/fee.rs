@@ -21,6 +21,8 @@ const ABRS: &str = "APL5jSXm4vZdTfRaWK8KcNdMkeu6PCZvRm";
 const FPOW: &str = "FseVxFXB47UwCgH3gPdxGTNqmC9qsBYdzC";
 const RVN: &str = "RPNk54Fk17yCCgL29LUAxU2Fu4GUE3mPTb";
 const FIRO: &str = "aJeARzGqsmjL6v7vCcwkE9CXd5EqGxBnV1";
+/// the Miners Haven Evrmore pool's own wallet
+const EVR: &str = "EV9tvWhsi8xBJMdGJ2SRrz7cRuP1U15TJF";
 const PRL: &str = "prl1p452xtmqawkthddjpz55jdadkzykqf7pnlfwtwpcxdjmvuvd869hqcweyld";
 const DGB: &str = "DGiCzYeifUgssFvYrqCeB837F8qnNWinwJ";
 const ERG: &str = "9fUPRxJEzXGsNQDjT95NU9P2EZf4PXE3xFsE2SAzydMsKGKD6iM";
@@ -97,6 +99,7 @@ fn same_coin_wallet(algo: Algo, w: &str) -> Option<&'static str> {
         Algo::KawPow if base58_34('A') => Some(ABRS),
         Algo::KawPow if base58_34('F') => Some(FPOW),
         Algo::FiroPow if base58_34('a') => Some(FIRO),
+        Algo::EvrProgPow if base58_34('E') => Some(EVR),
         Algo::ProgPowZ if w.starts_with("Zx") => Some(ZANO),
         Algo::Pearl if w.starts_with("prl1") => Some(PRL),
         Algo::Skein | Algo::Qubit if base58_34('D') || w.starts_with("dgb1") => Some(DGB),
@@ -122,6 +125,7 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         Algo::QPow => ("qtc", QTC),
         Algo::KawPow => ("abrs", ABRS),
         Algo::FiroPow => ("firo", FIRO),
+        Algo::EvrProgPow => ("evr", EVR),
         Algo::ProgPowZ => ("zano", ZANO),
         Algo::Pearl => ("prl", PRL),
         Algo::Skein => ("dgb-skein", DGB),
