@@ -1,4 +1,4 @@
-// Miners Haven Miner: C interface to VerusHash 2.2 (verus_hash.* and friends are from the Verus
+// Miners Haven Miner: C interface to VerusHash 2.2 / 2.3 (verus_hash.* and friends are from the Verus
 // developers, MIT licence; see the headers).
 #include "verus_hash.h"
 #include <new>
@@ -6,7 +6,7 @@
 struct mhv_ctx {
     CVerusHashV2 h;
     CVerusHashV2::State st;
-    mhv_ctx() : h(SOLUTION_VERUSHHASH_V2_2) {}
+    explicit mhv_ctx(int v) : h(v) {}
 };
 
 extern "C" {
@@ -16,8 +16,13 @@ void mhv_init() { CVerusHashV2::init(); }
 
 int mhv_optimized() { return IsCPUVerusOptimized() ? 1 : 0; }
 
-// one per thread: the clhash key lives in thread-local storage
-void *mhv_new() { return new (std::nothrow) mhv_ctx(); }
+// one per thread: the clhash key lives in thread-local storage. `solution_version` is the
+// block's solution version: 9 and up is VerusHash 2.3 (Verus v1.3.0, Dec 4 2026), below is 2.2
+void *mhv_new(int solution_version)
+{
+    int v = solution_version >= SOLUTION_VERUSHHASH_V2_3 ? SOLUTION_VERUSHHASH_V2_3 : SOLUTION_VERUSHHASH_V2_2;
+    return new (std::nothrow) mhv_ctx(v);
+}
 void mhv_free(void *c) { delete (mhv_ctx *)c; }
 
 // hash `len` bytes once and keep the state
@@ -29,7 +34,7 @@ void mhv_prefix(void *c, const unsigned char *data, size_t len)
     x->h.SaveState(x->st);
 }
 
-// prefix state + tail -> VerusHash 2.2 result
+// prefix state + tail -> VerusHash result
 void mhv_tail(void *c, const unsigned char *tail, size_t len, unsigned char out[32])
 {
     mhv_ctx *x = (mhv_ctx *)c;

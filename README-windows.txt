@@ -1,8 +1,12 @@
-Miners Haven Miner 2.13  -  theminershaven.org
+Miners Haven Miner 2.14  -  theminershaven.org
 =============================================
 
+NEW IN 2.14
+  Verus switched to VerusHash 2.3 on Dec 4 2026 (Verus v1.3.0). Older versions of this miner
+  hash Verus with 2.2, which the network no longer accepts: update before mining VRSC.
+
 COINS
-  On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   VRSC (Verus, VerusHash)
+  On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   VRSC (Verus, VerusHash 2.3)
   On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
   On your graphics card (GPU): EVR (Evrmore, EvrProgPoW) - needs 6 GB of graphics memory or more
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more

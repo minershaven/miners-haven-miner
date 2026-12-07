@@ -426,10 +426,9 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
 }
 
 fn worker(tid: usize, sh: Arc<Shared>, client: Option<Client>, log: Log) {
-    let Some(mut hasher) = Hasher::new() else {
-        log("could not allocate the VerusHash key buffer");
-        return;
-    };
+    // the hash variant follows the job's solution version (9+ = VerusHash 2.3), so the hasher is
+    // made for the first job and remade only when a job asks for the other variant
+    let mut hasher: Option<(bool, Hasher)> = None;
     let mut salt: u16 = 0;
     while !sh.stop.load(Ordering::Relaxed) {
         let seen = sh.work_gen.load(Ordering::SeqCst);
@@ -437,6 +436,17 @@ fn worker(tid: usize, sh: Arc<Shared>, client: Option<Client>, log: Log) {
             std::thread::sleep(Duration::from_millis(200));
             continue;
         };
+        let v23 = work.solution_version() >= 9;
+        if hasher.as_ref().map(|(v, _)| *v != v23).unwrap_or(true) {
+            match Hasher::new(work.solution_version()) {
+                Some(h) => hasher = Some((v23, h)),
+                None => {
+                    log("could not allocate the VerusHash key buffer");
+                    return;
+                }
+            }
+        }
+        let hasher = &mut hasher.as_mut().unwrap().1;
         let input = work.hash_input();
         hasher.prefix(&input[..PREFIX_LEN]);
         // a new salt per job pass, so a thread never repeats a tail on the same job
@@ -586,7 +596,7 @@ mod tests {
         target[0] = 0x00;
         target[1] = 0x7f;
         let input = w.hash_input();
-        let mut h = Hasher::new().unwrap();
+        let mut h = Hasher::new(w.solution_version()).unwrap();
         h.prefix(&input[..PREFIX_LEN]);
         let mut found = 0;
         for c in 0..20000u64 {
@@ -595,7 +605,7 @@ mod tests {
             if meets(&fast, &target) {
                 let mut full = input.clone();
                 full[PREFIX_LEN..].copy_from_slice(&tail);
-                let mut h2 = Hasher::new().unwrap();
+                let mut h2 = Hasher::new(w.solution_version()).unwrap();
                 assert_eq!(h2.full(&full), fast);
                 found += 1;
             }
