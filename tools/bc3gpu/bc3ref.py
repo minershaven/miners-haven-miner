@@ -3,7 +3,8 @@ src/crypto/bc3 (uint.hpp, constants.hpp, mix.cpp). Checked against the node code
 It is the oracle for the OpenCL kernel: every stage can be dumped and compared."""
 import re
 
-SRC = '/home/claude/miners-haven-miner/native/bc3hash/bc3/constants.hpp'
+import os
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'native', 'bc3hash', 'bc3', 'constants.hpp')
 _txt = open(SRC).read()
 
 

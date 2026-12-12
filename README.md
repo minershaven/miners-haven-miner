@@ -86,3 +86,4 @@ RandomX uses the official reference library by tevador (BSD-3-Clause) through th
 The DigiByte Skein and Qubit hashes (CPU and OpenCL) are built from sphlib by Thomas Pornin, Projet RNRT SAPHIR (MIT).
 VerusHash 2.2 (Verus) is built from the Verus developers' code in native/verushash (MIT).
 BC3Hash (BitcoinIII) is built from the BitcoinIII node's own code in native/bc3hash, with the copy of libsecp256k1 it uses (both MIT).
+Its graphics-card kernel (kernels/bc3.cl) is our own, written from that code; tools/bc3gpu has the reference model and the tests that compare it with the node.

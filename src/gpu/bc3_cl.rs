@@ -79,7 +79,9 @@ impl Bc3Gpu {
         let context = Context::from_device(&device).map_err(e)?;
         #[allow(deprecated)]
         let queue = CommandQueue::create_default(&context, 0).map_err(e)?;
-        let program = Program::create_and_build_from_source(&context, KERNEL, "-cl-std=CL1.2").map_err(|l| format!("BC3Hash kernel: {l}"))?;
+        // MH_BC3_CLOPTS: extra compiler options, e.g. -DPOW_WINDOW or -DNO_SQR (kernel variants to compare on a card)
+        let opts = format!("-cl-std=CL1.2 {}", std::env::var("MH_BC3_CLOPTS").unwrap_or_default());
+        let program = Program::create_and_build_from_source(&context, KERNEL, opts.trim()).map_err(|l| format!("BC3Hash kernel: {l}"))?;
         let search = Kernel::create(&program, "search").map_err(e)?;
         let hash_test = Kernel::create(&program, "hash_test").map_err(e)?;
         let header = unsafe { Buffer::<cl_uchar>::create(&context, CL_MEM_READ_ONLY, 76, ptr::null_mut()).map_err(e)? };
