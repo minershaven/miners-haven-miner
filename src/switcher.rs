@@ -162,7 +162,7 @@ impl Device {
     fn can(&self, algo: Algo, pearl_cards: &[usize]) -> bool {
         match self {
             // QPoW and Pearl run on the processor too, but far slower than on a card: kept for cards
-            Device::Cpu { .. } => matches!(algo, Algo::RandomX | Algo::RandomNorth | Algo::VerusHash),
+            Device::Cpu { .. } => matches!(algo, Algo::RandomX | Algo::RandomNorth | Algo::VerusHash | Algo::Bc3Hash),
             Device::Gpu { index, .. } => match algo {
                 Algo::Pearl => pearl_cards.contains(index),
                 a => a.gpu() || a == Algo::QPow,
@@ -223,6 +223,7 @@ fn run_bench(dev: &Device, algo: Algo, light: bool, log: &Log) -> f64 {
         (Device::Cpu { threads }, Algo::RandomX) => crate::rxminer::bench(*threads, light, secs, quiet),
         (Device::Cpu { threads }, Algo::RandomNorth) => crate::northminer::bench(*threads, light, secs, quiet),
         (Device::Cpu { threads }, Algo::VerusHash) => crate::verusminer::bench(*threads, secs, quiet),
+        (Device::Cpu { threads }, Algo::Bc3Hash) => crate::bc3miner::bench(*threads, secs, quiet),
         (Device::Gpu { index, .. }, Algo::QPow) => crate::gpu::bench_qpow(&[*index], secs, quiet),
         (Device::Gpu { index, .. }, Algo::Autolykos) => crate::ergominer::bench(&[*index], secs, quiet),
         (Device::Gpu { index, .. }, Algo::Blake2b) => crate::blake2bminer::bench(&[*index], secs, quiet),

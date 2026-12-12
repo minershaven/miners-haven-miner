@@ -1,5 +1,11 @@
-Miners Haven Miner 2.14  -  theminershaven.org
+Miners Haven Miner 2.15  -  theminershaven.org
 =============================================
+
+NEW IN 2.15
+  BitcoinIII (BC3, BC3Hash) on your processor. Use an address from a BitcoinIII wallet: BC3
+  addresses look like Bitcoin addresses (bc1...), and BC3 sent to an exchange's Bitcoin address is
+  lost. Graphics cards are much faster than processors on this coin; this version mines it on the
+  processor only.
 
 NEW IN 2.14
   Verus switched to VerusHash 2.3 on Dec 4 2026 (Verus v1.3.0). Older versions of this miner
@@ -7,6 +13,7 @@ NEW IN 2.14
 
 COINS
   On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   VRSC (Verus, VerusHash 2.3)
+  On your processor (CPU):    BC3 (BitcoinIII, BC3Hash)
   On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
   On your graphics card (GPU): EVR (Evrmore, EvrProgPoW) - needs 6 GB of graphics memory or more
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more
@@ -54,6 +61,7 @@ COMMAND LINE (mhminer.exe)
   mhminer.exe --coin prl --bench 20         (Pearl speed test, NVIDIA RTX)
   mhminer.exe --coin north --wallet YOUR_NORTH_ADDRESS --worker rig1
   mhminer.exe --coin vrsc --wallet YOUR_VERUS_ADDRESS --worker rig1
+  mhminer.exe --coin bc3 --wallet YOUR_BC3_ADDRESS --worker rig1
   mhminer.exe --coin qrl --bench 20         (CPU speed test)
 
   Options:

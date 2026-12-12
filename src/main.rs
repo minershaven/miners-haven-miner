@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north or vrsc. Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc or bc3. Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
@@ -113,11 +113,12 @@ fn main() {
     if args.selftest {
         let mut res = rxminer::selftest();
         res.extend(mhminer::northminer::selftest());
+        res.extend(mhminer::bc3::selftest());
         for (input, pass) in &res {
             println!(" selftest {:<28} {}", format!("\"{input}\""), if *pass { "OK" } else { "FAILED" });
         }
         let ok = res.iter().all(|r| r.1);
-        println!("{}", if ok { " RandomX and RandomNorth are computing correct hashes on this machine." } else { " self-test FAILED." });
+        println!("{}", if ok { " RandomX, RandomNorth and BC3Hash are computing correct hashes on this machine." } else { " self-test FAILED." });
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -148,6 +149,10 @@ fn main() {
                 println!(" {}", hp.describe());
                 let rate = rxminer::bench(threads, args.light, secs, log);
                 println!(" benchmark RandomX: {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
+            }
+            engine::Algo::Bc3Hash => {
+                let rate = mhminer::bc3miner::bench(threads, secs, log);
+                println!(" benchmark BC3Hash: {} with {threads} threads", hr(rate));
             }
             engine::Algo::VerusHash => {
                 let rate = mhminer::verusminer::bench(threads, secs, log);

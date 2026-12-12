@@ -12,6 +12,7 @@ fn main() {
         .compile("mhsph");
     build_randomnorth();
     build_verushash();
+    build_bc3hash();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -118,4 +119,25 @@ fn build_verushash() {
     quiet(&mut b);
     b.cpp(true).files(["verus_clhash_portable.cpp", "verus_hash.cpp", "uint256.cpp", "utilstrencodings.cpp", "mh_verus.cpp"].map(|f| format!("{dir}/{f}")))
         .compile("mhverus");
+}
+
+/// BC3Hash (BitcoinIII, BC3) from the node's own code in native/bc3hash (MIT), with the copy of
+/// libsecp256k1 it uses. Optimisation level 2 on purpose: g++ 13 at -O3 compiles bc3/mix.cpp into
+/// code that gives wrong digests (the node's own self-test vector fails), and the miner checks
+/// that vector before it mines.
+fn build_bc3hash() {
+    println!("cargo:rerun-if-changed=native/bc3hash");
+    let dir = "native/bc3hash";
+    let mut c = cc::Build::new();
+    c.include(format!("{dir}/secp256k1")).include(format!("{dir}/secp256k1/include")).include(format!("{dir}/secp256k1/src"))
+        .define("SECP256K1_STATIC", None).define("ECMULT_WINDOW_SIZE", "15").define("COMB_BLOCKS", "43").define("COMB_TEETH", "6")
+        .opt_level(2).warnings(false)
+        .files(["secp256k1.c", "precomputed_ecmult.c", "precomputed_ecmult_gen.c"].map(|f| format!("{dir}/secp256k1/src/{f}")))
+        .compile("mhbc3_secp");
+    let mut b = cc::Build::new();
+    b.cpp(true).std("c++20").include(format!("{dir}/bc3")).include(format!("{dir}/bc3/include")).include(format!("{dir}/secp256k1/include")).include(dir)
+        .define("SECP256K1_STATIC", None)
+        .opt_level(2).warnings(false)
+        .files(["bc3/hash.cpp", "bc3/mix.cpp", "bc3/standard_hashes.cpp", "mh_bc3.cpp"].map(|f| format!("{dir}/{f}")))
+        .compile("mhbc3");
 }
