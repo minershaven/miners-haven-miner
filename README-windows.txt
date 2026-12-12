@@ -1,5 +1,10 @@
-Miners Haven Miner 2.16  -  theminershaven.org
+Miners Haven Miner 2.17  -  theminershaven.org
 =============================================
+
+NEW IN 2.17
+  BitcoinIII (BC3) is about 65% faster on graphics cards: an RTX 5060 Ti now does about 305 kH/s
+  (185 kH/s in 2.16). Cards with 3 GB of memory or more use bigger lookup tables (about 300 MB).
+  The first start after updating takes about half a minute while the card prepares.
 
 NEW IN 2.16
   BitcoinIII (BC3) on your graphics card. An RTX 5060 Ti does about 185 kH/s, many times what a

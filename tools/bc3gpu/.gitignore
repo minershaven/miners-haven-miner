@@ -1,0 +1,5 @@
+__pycache__/
+liboracle.so
+*.npy
+bc3_consts.h
+_th.py

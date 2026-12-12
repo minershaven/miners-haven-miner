@@ -19,7 +19,6 @@ const KERNEL: &str = include_str!("../../kernels/bc3.cl");
 const POW64: &[u8] = include_bytes!("../../assets/bc3/pow64.bin");
 const POW128: &[u8] = include_bytes!("../../assets/bc3/pow128.bin");
 const POW256: &[u8] = include_bytes!("../../assets/bc3/pow256.bin");
-const ECTAB: &[u8] = include_bytes!("../../assets/bc3/ectab.bin");
 
 fn e<T: std::fmt::Display>(x: T) -> String {
     x.to_string()
@@ -61,6 +60,23 @@ pub fn target_limbs(diff: f64) -> [u64; 4] {
     t
 }
 
+/// The curve table for a window, built once per run and shared by all cards.
+fn ec_table_cached(window: u32) -> std::sync::Arc<Vec<u64>> {
+    static CACHE: std::sync::Mutex<Vec<(u32, std::sync::Arc<Vec<u64>>)>> = std::sync::Mutex::new(Vec::new());
+    let mut c = CACHE.lock().unwrap();
+    if let Some((_, t)) = c.iter().find(|(w, _)| *w == window) {
+        return t.clone();
+    }
+    let t = std::sync::Arc::new(super::bc3_tables::ec_table(window));
+    c.push((window, t.clone()));
+    t
+}
+
+fn pow256_table_cached() -> std::sync::Arc<Vec<u64>> {
+    static CACHE: std::sync::OnceLock<std::sync::Arc<Vec<u64>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Arc::new(super::bc3_tables::pow256_table(16))).clone()
+}
+
 pub struct Bc3Gpu {
     queue: CommandQueue,
     search: Kernel,
@@ -79,9 +95,21 @@ impl Bc3Gpu {
         let context = Context::from_device(&device).map_err(e)?;
         #[allow(deprecated)]
         let queue = CommandQueue::create_default(&context, 0).map_err(e)?;
+        // Curve tables: 16 bits of the scalar per row (268 MB) when the card has room, otherwise 12 (23 MB).
+        // MH_BC3_WINDOW overrides (8..=16).
+        let window = std::env::var("MH_BC3_WINDOW").ok().and_then(|v| v.parse::<u32>().ok()).filter(|w| (8..=16).contains(w))
+            .unwrap_or(if info.memory >= (3u64 << 30) && info.max_alloc >= (300u64 << 20) { 16 } else { 12 });
         // MH_BC3_CLOPTS: extra compiler options, e.g. -DPOW_WINDOW or -DNO_SQR (kernel variants to compare on a card)
-        let opts = format!("-cl-std=CL1.2 {}", std::env::var("MH_BC3_CLOPTS").unwrap_or_default());
-        let program = Program::create_and_build_from_source(&context, KERNEL, opts.trim()).map_err(|l| format!("BC3Hash kernel: {l}"))?;
+        // the same room decides the fixed-base power table: 16-bit rows (34 MB) or the 8-bit ones built in
+        let fp_window: u32 = if window >= 16 { 16 } else { 8 };
+        // Straight-line powers (4-bit sliding window) and the branch-free inverse measured fastest on an
+        // RTX 5060 Ti; MH_BC3_CLOPTS replaces these two switches when it is set.
+        let variant = std::env::var("MH_BC3_CLOPTS").unwrap_or_else(|_| "-DPOW_GEN=4 -DSAFEGCD_INV".into());
+        let opts = format!("-cl-std=CL1.2 -DEC_WINDOW={window} -DFP_WINDOW={fp_window} {variant}");
+        // MH_BC3_KERNEL: kernel source from a file instead of the built-in one (development)
+        let from_file = std::env::var("MH_BC3_KERNEL").ok().and_then(|p| std::fs::read_to_string(p).ok());
+        let source = from_file.as_deref().unwrap_or(KERNEL);
+        let program = Program::create_and_build_from_source(&context, source, opts.trim()).map_err(|l| format!("BC3Hash kernel: {l}"))?;
         let search = Kernel::create(&program, "search").map_err(e)?;
         let hash_test = Kernel::create(&program, "hash_test").map_err(e)?;
         let header = unsafe { Buffer::<cl_uchar>::create(&context, CL_MEM_READ_ONLY, 76, ptr::null_mut()).map_err(e)? };
@@ -93,7 +121,18 @@ impl Bc3Gpu {
             unsafe { queue.enqueue_write_buffer(&mut b, CL_BLOCKING, 0, &w, &[]).map_err(e)? };
             Ok(b)
         };
-        let tables = [mk(POW64)?, mk(POW128)?, mk(POW256)?, mk(ECTAB)?];
+        let ec = ec_table_cached(window);
+        let mut ecb = unsafe { Buffer::<cl_ulong>::create(&context, CL_MEM_READ_ONLY, ec.len(), ptr::null_mut()).map_err(e)? };
+        unsafe { queue.enqueue_write_buffer(&mut ecb, CL_BLOCKING, 0, &ec, &[]).map_err(e)? };
+        let p256 = if fp_window == 16 {
+            let t = pow256_table_cached();
+            let mut b = unsafe { Buffer::<cl_ulong>::create(&context, CL_MEM_READ_ONLY, t.len(), ptr::null_mut()).map_err(e)? };
+            unsafe { queue.enqueue_write_buffer(&mut b, CL_BLOCKING, 0, &t, &[]).map_err(e)? };
+            b
+        } else {
+            mk(POW256)?
+        };
+        let tables = [mk(POW64)?, mk(POW128)?, p256, ecb];
         Ok(Bc3Gpu { queue, search, hash_test, context, _program: program, header, target, results, tables })
     }
 

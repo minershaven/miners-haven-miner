@@ -141,11 +141,48 @@ static inline void m_norm(u64 *a, u64 C, int L)
     for (int i = 1; i < L; i++) ge &= (a[i] == ~(u64)0);
     if (ge) w_add_small(a, C, L);
 }
+// -DMUL32: 256-bit products from 32-bit limbs (one widening multiply per limb pair, summed by
+// column), for cards whose 64-bit high multiply is slow.
+#ifdef MUL32
+#define COL_ADD(p) { ulong _p = (p); lo += _p; hi += (uint)(lo < _p); }
+#define COL_OUT(dst) { dst = (uint)lo; lo = (lo >> 32) | ((ulong)hi << 32); hi = 0; }
+static inline void mul256_w32(u64 *t, const u64 *a, const u64 *b)
+{
+    uint x[8], y[8], z[16];
+    for (int i = 0; i < 4; i++) { x[2 * i] = (uint)a[i]; x[2 * i + 1] = (uint)(a[i] >> 32); y[2 * i] = (uint)b[i]; y[2 * i + 1] = (uint)(b[i] >> 32); }
+    ulong lo = 0; uint hi = 0;
+    for (int k = 0; k < 15; k++) {
+        int i0 = k < 8 ? 0 : k - 7, i1 = k < 8 ? k : 7;
+        for (int i = i0; i <= i1; i++) COL_ADD((ulong)x[i] * (ulong)y[k - i]);
+        COL_OUT(z[k]);
+    }
+    z[15] = (uint)lo;
+    for (int i = 0; i < 8; i++) t[i] = (ulong)z[2 * i] | ((ulong)z[2 * i + 1] << 32);
+}
+static inline void sqr256_w32(u64 *t, const u64 *a)
+{
+    uint x[8], z[16];
+    for (int i = 0; i < 4; i++) { x[2 * i] = (uint)a[i]; x[2 * i + 1] = (uint)(a[i] >> 32); }
+    ulong lo = 0; uint hi = 0;
+    for (int k = 0; k < 15; k++) {
+        int i0 = k < 8 ? 0 : k - 7;
+        // cross products x[i] * x[k - i] for i < k - i, counted twice, then the square in the middle
+        for (int i = i0; 2 * i < k; i++) { ulong p = (ulong)x[i] * (ulong)x[k - i]; COL_ADD(p); COL_ADD(p); }
+        if (!(k & 1)) COL_ADD((ulong)x[k / 2] * (ulong)x[k / 2]);
+        COL_OUT(z[k]);
+    }
+    z[15] = (uint)lo;
+    for (int i = 0; i < 8; i++) t[i] = (ulong)z[2 * i] | ((ulong)z[2 * i + 1] << 32);
+}
+#endif
 static inline void m_reduce(u64 *r, const u64 *t, u64 C, int L);
 // r = a * b mod (2^(64 L) - C); any inputs below 2^(64 L); r may alias a or b
 static inline void m_mul(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
 {
     u64 t[8];
+#ifdef MUL32
+    if (L == 4) { mul256_w32(t, a, b); m_reduce(r, t, C, L); return; }
+#endif
     for (int i = 0; i < 2 * L; i++) t[i] = 0;
     for (int i = 0; i < L; i++) {
         u64 carry = 0, ai = a[i];
@@ -198,6 +235,9 @@ static inline void m_reduce(u64 *r, const u64 *t, u64 C, int L)
 static inline void m_sqr(u64 *r, const u64 *a, u64 C, int L)
 {
     u64 t[8];
+#ifdef MUL32
+    if (L == 4) { sqr256_w32(t, a); m_reduce(r, t, C, L); return; }
+#endif
     for (int i = 0; i < 2 * L; i++) t[i] = 0;
     for (int i = 0; i < L; i++) {
         u64 carry = 0, ai = a[i];
@@ -304,6 +344,139 @@ static inline void m_pow_ones(u64 *r, const u64 *a, int ones, int lowbits, u64 l
     }
     w_copy(r, acc, 4);
 }
+// r = 1 / a mod p for p = 2^256 - C (0 stays 0); a must be below p; r may alias a.
+// Binary extended Euclid, one small step per turn: far fewer limb operations than a Fermat power, but
+// every thread takes its own path through it, which a graphics card punishes (126 against 187 kH/s
+// on an RTX 5060 Ti). Kept for comparison: -DEUCLID_INV selects it; the default is the power.
+static inline void m_half(u64 *x, u64 C)
+{
+    // x even: x / 2; x odd: (x + p) / 2, where x + p = (x - C) + 2^256
+    u64 top = 0;
+    if (x[0] & 1) {
+        u64 ge = (x[0] >= C) | ((x[1] | x[2] | x[3]) != 0);
+        u64 cc[4] = {C, 0, 0, 0};
+        w_sub(x, x, cc, 4);
+        top = ge;
+    }
+    x[0] = (x[0] >> 1) | (x[1] << 63);
+    x[1] = (x[1] >> 1) | (x[2] << 63);
+    x[2] = (x[2] >> 1) | (x[3] << 63);
+    x[3] = (x[3] >> 1) | (top << 63);
+}
+static inline void m_shr1(u64 *x)
+{
+    x[0] = (x[0] >> 1) | (x[1] << 63);
+    x[1] = (x[1] >> 1) | (x[2] << 63);
+    x[2] = (x[2] >> 1) | (x[3] << 63);
+    x[3] >>= 1;
+}
+static inline void m_submod(u64 *r, const u64 *a, const u64 *b, u64 C, int L);
+static inline void m_inv(u64 *r, const u64 *a, u64 C)
+{
+    u64 u[4], v[4], x1[4] = {1, 0, 0, 0}, x2[4] = {0, 0, 0, 0};
+    w_copy(u, a, 4);
+    v[0] = (u64)0 - C; v[1] = ~(u64)0; v[2] = ~(u64)0; v[3] = ~(u64)0;
+    if (w_is_zero(u, 4)) { w_zero(r, 4); return; }
+    for (int guard = 0; guard < 1600; guard++) {
+        int uone = (u[0] == 1) & ((u[1] | u[2] | u[3]) == 0);
+        int vone = (v[0] == 1) & ((v[1] | v[2] | v[3]) == 0);
+        if (uone | vone) break;
+        if (!(u[0] & 1)) { m_shr1(u); m_half(x1, C); }
+        else if (!(v[0] & 1)) { m_shr1(v); m_half(x2, C); }
+        else if (w_ge(u, v, 4)) { w_sub(u, u, v, 4); m_submod(x1, x1, x2, C, 4); }
+        else { w_sub(v, v, u, 4); m_submod(x2, x2, x1, C, 4); }
+    }
+    if ((u[0] == 1) & ((u[1] | u[2] | u[3]) == 0)) w_copy(r, x1, 4); else w_copy(r, x2, 4);
+}
+// ---- modular inverse without data-dependent branches (Bernstein-Yang "safegcd", as in libsecp256k1's
+// modinv64): 10 rounds of 59 division steps on the low words, each followed by one update of the big
+// numbers. Every thread runs exactly the same instructions. -DSAFEGCD_INV selects it.
+typedef struct { ulong lo; long hi; } i128;
+static inline i128 i_mul(long a, long b) { i128 r; r.lo = (ulong)a * (ulong)b; r.hi = mul_hi(a, b); return r; }
+static inline i128 i_add(i128 a, i128 b) { i128 r; r.lo = a.lo + b.lo; r.hi = a.hi + b.hi + (long)(r.lo < a.lo); return r; }
+static inline i128 i_shr62(i128 a) { i128 r; r.lo = (a.lo >> 62) | ((ulong)a.hi << 2); r.hi = a.hi >> 62; return r; }
+#define M62 0x3fffffffffffffffUL
+// r = 1 / a mod (2^256 - C) (0 stays 0); a below the modulus; minv = modulus^-1 mod 2^62
+static inline void m_inv_sg(u64 *r, const u64 *a, u64 C, u64 minv)
+{
+    const long m0 = -(long)C, m4 = 256;   // the modulus in signed 62-bit limbs: (-C, 0, 0, 0, 2^8)
+    long d[5] = {0, 0, 0, 0, 0}, e[5] = {1, 0, 0, 0, 0};
+    long f[5] = {m0, 0, 0, 0, m4};
+    long g[5];
+    g[0] = (long)(a[0] & M62);
+    g[1] = (long)(((a[0] >> 62) | (a[1] << 2)) & M62);
+    g[2] = (long)(((a[1] >> 60) | (a[2] << 4)) & M62);
+    g[3] = (long)(((a[2] >> 58) | (a[3] << 6)) & M62);
+    g[4] = (long)(a[3] >> 56);
+    long zeta = -1;
+    for (int it = 0; it < 10; it++) {
+        // 59 division steps on the low limbs; the transition matrix comes out scaled by 2^62
+        ulong u = 8, v = 0, q = 0, rr = 8;
+        ulong ff = (ulong)f[0], gg = (ulong)g[0];
+        for (int i = 3; i < 62; i++) {
+            ulong mask1 = (ulong)(zeta >> 63);
+            ulong mask2 = (ulong)0 - (gg & 1);
+            ulong x = (ff ^ mask1) - mask1, y = (u ^ mask1) - mask1, z = (v ^ mask1) - mask1;
+            gg += x & mask2; q += y & mask2; rr += z & mask2;
+            mask1 &= mask2;
+            zeta = (long)((ulong)zeta ^ mask1) - 1;
+            ff += gg & mask1; u += q & mask1; v += rr & mask1;
+            gg >>= 1; u <<= 1; v <<= 1;
+        }
+        const long tu = (long)u, tv = (long)v, tq = (long)q, tr = (long)rr;
+        // d, e <- (t * [d, e] + modulus * [md, me]) / 2^62
+        {
+            long sd = d[4] >> 63, se = e[4] >> 63;
+            long md = (tu & sd) + (tv & se);
+            long me = (tq & sd) + (tr & se);
+            i128 cd = i_add(i_mul(tu, d[0]), i_mul(tv, e[0]));
+            i128 ce = i_add(i_mul(tq, d[0]), i_mul(tr, e[0]));
+            md -= (long)((minv * cd.lo + (ulong)md) & M62);
+            me -= (long)((minv * ce.lo + (ulong)me) & M62);
+            cd = i_add(cd, i_mul(m0, md));
+            ce = i_add(ce, i_mul(m0, me));
+            cd = i_shr62(cd); ce = i_shr62(ce);
+            for (int k = 1; k < 5; k++) {
+                cd = i_add(cd, i_add(i_mul(tu, d[k]), i_mul(tv, e[k])));
+                ce = i_add(ce, i_add(i_mul(tq, d[k]), i_mul(tr, e[k])));
+                if (k == 4) { cd = i_add(cd, i_mul(m4, md)); ce = i_add(ce, i_mul(m4, me)); }
+                d[k - 1] = (long)(cd.lo & M62); cd = i_shr62(cd);
+                e[k - 1] = (long)(ce.lo & M62); ce = i_shr62(ce);
+            }
+            d[4] = (long)cd.lo; e[4] = (long)ce.lo;
+        }
+        // f, g <- t * [f, g] / 2^62
+        {
+            i128 cf = i_add(i_mul(tu, f[0]), i_mul(tv, g[0]));
+            i128 cg = i_add(i_mul(tq, f[0]), i_mul(tr, g[0]));
+            cf = i_shr62(cf); cg = i_shr62(cg);
+            for (int k = 1; k < 5; k++) {
+                cf = i_add(cf, i_add(i_mul(tu, f[k]), i_mul(tv, g[k])));
+                cg = i_add(cg, i_add(i_mul(tq, f[k]), i_mul(tr, g[k])));
+                f[k - 1] = (long)(cf.lo & M62); cf = i_shr62(cf);
+                g[k - 1] = (long)(cg.lo & M62); cg = i_shr62(cg);
+            }
+            f[4] = (long)cf.lo; g[4] = (long)cg.lo;
+        }
+    }
+    // d is +-1/a: bring it into [0, modulus) with the sign of f
+    {
+        long add = d[4] >> 63;
+        d[0] += m0 & add; d[4] += m4 & add;
+        long neg = f[4] >> 63;
+        for (int k = 0; k < 5; k++) d[k] = (d[k] ^ neg) - neg;
+        for (int k = 0; k < 4; k++) { d[k + 1] += d[k] >> 62; d[k] &= (long)M62; }
+        add = d[4] >> 63;
+        d[0] += m0 & add; d[4] += m4 & add;
+        for (int k = 0; k < 4; k++) { d[k + 1] += d[k] >> 62; d[k] &= (long)M62; }
+    }
+    r[0] = (ulong)d[0] | ((ulong)d[1] << 62);
+    r[1] = ((ulong)d[1] >> 2) | ((ulong)d[2] << 60);
+    r[2] = ((ulong)d[2] >> 4) | ((ulong)d[3] << 58);
+    r[3] = ((ulong)d[3] >> 6) | ((ulong)d[4] << 56);
+}
+#define MINV62_F256 0x0e2881788f6bfc0fUL
+#define MINV62_SECP 0x27c7f6e22ddacacfUL
 // r = (a + b) mod m for a, b < m
 static inline void m_addmod(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
 {
@@ -338,6 +511,23 @@ static inline void m_fixed_power(u64 *r, const u64 *x, __global const u64 *table
     }
     w_copy(r, acc, L);
 }
+// the 256-bit one with FP_WINDOW bits per table row (8 unless the host passes -DFP_WINDOW=16 with a matching table)
+#ifndef FP_WINDOW
+#define FP_WINDOW 8
+#endif
+static inline void m_fixed_power256(u64 *r, const u64 *x, __global const u64 *table, u64 C)
+{
+    u64 acc[4], e[4];
+    for (int i = 0; i < 256 / FP_WINDOW; i++) {
+        int pos = i * FP_WINDOW;
+        u64 digit = (x[pos / 64] >> (pos % 64)) & ((1UL << FP_WINDOW) - 1);
+        __global const u64 *p = table + (((ulong)i << FP_WINDOW) + digit) * 4;
+        if (i == 0) { for (int k = 0; k < 4; k++) acc[k] = p[k]; continue; }
+        for (int k = 0; k < 4; k++) e[k] = p[k];
+        m_mul(acc, acc, e, C, 4);
+    }
+    w_copy(r, acc, 4);
+}
 
 #define C_M64 59UL
 #define C_M128 159UL
@@ -354,10 +544,14 @@ __constant u64 SECP_N[4] = {0xbfd25e8cd0364141UL, 0xbaaedce6af48a03bUL, 0xffffff
 __constant u64 INVALID_X[4] = {0xfffffffefffffc2fUL, 0xffffffffffffffffUL, 0xffffffffffffffffUL, 0xffffffffffffffffUL};
 __constant u64 INVALID_Y[4] = {0xb0d1596d3e58acfdUL, 0xcca6988067678d8dUL, 0xae3609da2bb48f73UL, 0x0f63cbbb426c5da1UL};
 
-// ---- secp256k1: k * P for one of the four fixed points, from 8-bit window tables --------------------
-// table: [curve][32 digits][255 values] affine points, x then y, 4 limbs each
-#define EC_DIGITS 32
-#define EC_ENTRIES 255
+// ---- secp256k1: k * P for one of the four fixed points, from window tables --------------------
+// table: [curve][EC_DIGITS][EC_ENTRIES] affine points, x then y, 4 limbs each
+// EC_WINDOW bits of the scalar per table row (8 unless the host passes -DEC_WINDOW=n with a matching table)
+#ifndef EC_WINDOW
+#define EC_WINDOW 8
+#endif
+#define EC_DIGITS ((256 + EC_WINDOW - 1) / EC_WINDOW)
+#define EC_ENTRIES ((1 << EC_WINDOW) - 1)
 // k * P in Jacobian coordinates (x = X / Z^2, y = Y / Z^3); the invalid point comes back with Z = 1
 static inline void ec_mul_jac(u64 *X, u64 *Y, u64 *Z, const u64 *scalar, int curve, __global const u64 *ectab)
 {
@@ -375,7 +569,10 @@ static inline void ec_mul_jac(u64 *X, u64 *Y, u64 *Z, const u64 *scalar, int cur
     }
     int have = 0;
     for (int d = 0; d < EC_DIGITS; d++) {
-        u64 b = (k[d / 8] >> (8 * (d % 8))) & 255;
+        int pos = d * EC_WINDOW, limb = pos / 64, sh = pos % 64;
+        u64 b = k[limb] >> sh;
+        if (sh && limb + 1 < 4) b |= k[limb + 1] << (64 - sh);
+        b &= EC_ENTRIES;
         if (!b) continue;
         __global const u64 *p = ectab + (((ulong)curve * EC_DIGITS + d) * EC_ENTRIES + (b - 1)) * 8;
         u64 x2[4], y2[4];
@@ -416,7 +613,13 @@ static inline void ec_affine4(u64 X[4][4], u64 Y[4][4], u64 Z[4][4])
     u64 pre[4][4], inv[4], zi[4], zi2[4];
     w_copy(pre[0], Z[0], 4);
     for (int i = 1; i < 4; i++) m_mul(pre[i], pre[i - 1], Z[i], C_SECP, 4);
+#if defined(SAFEGCD_INV)
+    m_inv_sg(inv, pre[3], C_SECP, MINV62_SECP);
+#elif !defined(EUCLID_INV)
     m_pow_ones(inv, pre[3], 223, 33, 0xfffffc2dUL, C_SECP);
+#else
+    m_inv(inv, pre[3], C_SECP);
+#endif
     for (int i = 3; i >= 0; i--) {
         if (i) { m_mul(zi, inv, pre[i - 1], C_SECP, 4); m_mul(inv, inv, Z[i], C_SECP, 4); } else w_copy(zi, inv, 4);
         SQR(zi2, zi, C_SECP, 4);
@@ -427,6 +630,1053 @@ static inline void ec_affine4(u64 X[4][4], u64 Y[4][4], u64 Z[4][4])
 }
 
 // ---- constants generated by gen_consts.py ---------------------------------------------------------
+#ifdef POW_GEN
+// a^E for the three fixed exponents, as straight-line code (sliding window of POW_GEN bits)
+#if POW_GEN == 2
+// pow_e64: 21 multiplications
+static inline void pow_e64(u64 *r, const u64 *a)
+{
+    u64 a2[1], acc[1], b1[1], b3[1];
+    w_copy(b1, a, 1); m_norm(b1, C_M64, 1);
+    SQR(a2, b1, C_M64, 1);
+    m_mul(b3, b1, a2, C_M64, 1);
+    w_copy(acc, b1, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    w_copy(r, acc, 1);
+}
+
+// pow_e128: 48 multiplications
+static inline void pow_e128(u64 *r, const u64 *a)
+{
+    u64 a2[2], acc[2], b1[2], b3[2];
+    w_copy(b1, a, 2); m_norm(b1, C_M128, 2);
+    SQR(a2, b1, C_M128, 2);
+    m_mul(b3, b1, a2, C_M128, 2);
+    w_copy(acc, b1, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    w_copy(r, acc, 2);
+}
+
+// pow_e256: 87 multiplications
+static inline void pow_e256(u64 *r, const u64 *a)
+{
+    u64 a2[4], acc[4], b1[4], b3[4];
+    w_copy(b1, a, 4); m_norm(b1, C_M256, 4);
+    SQR(a2, b1, C_M256, 4);
+    m_mul(b3, b1, a2, C_M256, 4);
+    w_copy(acc, b3, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    w_copy(r, acc, 4);
+}
+
+#endif
+#if POW_GEN == 3
+// pow_e64: 17 multiplications
+static inline void pow_e64(u64 *r, const u64 *a)
+{
+    u64 a2[1], acc[1], b1[1], b3[1], b5[1], b7[1];
+    w_copy(b1, a, 1); m_norm(b1, C_M64, 1);
+    SQR(a2, b1, C_M64, 1);
+    m_mul(b3, b1, a2, C_M64, 1);
+    m_mul(b5, b3, a2, C_M64, 1);
+    m_mul(b7, b5, a2, C_M64, 1);
+    w_copy(acc, b1, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 8; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b5, C_M64, 1);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b5, C_M64, 1);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b7, C_M64, 1);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b7, C_M64, 1);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b7, C_M64, 1);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b7, C_M64, 1);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b5, C_M64, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    w_copy(r, acc, 1);
+}
+
+// pow_e128: 38 multiplications
+static inline void pow_e128(u64 *r, const u64 *a)
+{
+    u64 a2[2], acc[2], b1[2], b3[2], b5[2], b7[2];
+    w_copy(b1, a, 2); m_norm(b1, C_M128, 2);
+    SQR(a2, b1, C_M128, 2);
+    m_mul(b3, b1, a2, C_M128, 2);
+    m_mul(b5, b3, a2, C_M128, 2);
+    m_mul(b7, b5, a2, C_M128, 2);
+    w_copy(acc, b1, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 8; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    w_copy(r, acc, 2);
+}
+
+// pow_e256: 66 multiplications
+static inline void pow_e256(u64 *r, const u64 *a)
+{
+    u64 a2[4], acc[4], b1[4], b3[4], b5[4], b7[4];
+    w_copy(b1, a, 4); m_norm(b1, C_M256, 4);
+    SQR(a2, b1, C_M256, 4);
+    m_mul(b3, b1, a2, C_M256, 4);
+    m_mul(b5, b3, a2, C_M256, 4);
+    m_mul(b7, b5, a2, C_M256, 4);
+    w_copy(acc, b7, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 8; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    w_copy(r, acc, 4);
+}
+
+#endif
+#if POW_GEN == 4
+// pow_e64: 21 multiplications
+static inline void pow_e64(u64 *r, const u64 *a)
+{
+    u64 a2[1], acc[1], b1[1], b3[1], b5[1], b7[1], b9[1], b11[1], b13[1], b15[1];
+    w_copy(b1, a, 1); m_norm(b1, C_M64, 1);
+    SQR(a2, b1, C_M64, 1);
+    m_mul(b3, b1, a2, C_M64, 1);
+    m_mul(b5, b3, a2, C_M64, 1);
+    m_mul(b7, b5, a2, C_M64, 1);
+    m_mul(b9, b7, a2, C_M64, 1);
+    m_mul(b11, b9, a2, C_M64, 1);
+    m_mul(b13, b11, a2, C_M64, 1);
+    m_mul(b15, b13, a2, C_M64, 1);
+    w_copy(acc, b1, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b11, C_M64, 1);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b5, C_M64, 1);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b7, C_M64, 1);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b7, C_M64, 1);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b3, C_M64, 1);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b15, C_M64, 1);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b7, C_M64, 1);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    w_copy(r, acc, 1);
+}
+
+// pow_e128: 33 multiplications
+static inline void pow_e128(u64 *r, const u64 *a)
+{
+    u64 a2[2], acc[2], b1[2], b3[2], b5[2], b7[2], b9[2], b11[2], b13[2], b15[2];
+    w_copy(b1, a, 2); m_norm(b1, C_M128, 2);
+    SQR(a2, b1, C_M128, 2);
+    m_mul(b3, b1, a2, C_M128, 2);
+    m_mul(b5, b3, a2, C_M128, 2);
+    m_mul(b7, b5, a2, C_M128, 2);
+    m_mul(b9, b7, a2, C_M128, 2);
+    m_mul(b11, b9, a2, C_M128, 2);
+    m_mul(b13, b11, a2, C_M128, 2);
+    m_mul(b15, b13, a2, C_M128, 2);
+    w_copy(acc, b9, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b11, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b11, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b11, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b13, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b15, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b11, C_M128, 2);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b13, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b13, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    w_copy(r, acc, 2);
+}
+
+// pow_e256: 58 multiplications
+static inline void pow_e256(u64 *r, const u64 *a)
+{
+    u64 a2[4], acc[4], b1[4], b3[4], b5[4], b7[4], b9[4], b11[4], b13[4], b15[4];
+    w_copy(b1, a, 4); m_norm(b1, C_M256, 4);
+    SQR(a2, b1, C_M256, 4);
+    m_mul(b3, b1, a2, C_M256, 4);
+    m_mul(b5, b3, a2, C_M256, 4);
+    m_mul(b7, b5, a2, C_M256, 4);
+    m_mul(b9, b7, a2, C_M256, 4);
+    m_mul(b11, b9, a2, C_M256, 4);
+    m_mul(b13, b11, a2, C_M256, 4);
+    m_mul(b15, b13, a2, C_M256, 4);
+    w_copy(acc, b7, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b15, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b15, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b13, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b13, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b13, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b11, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b9, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b15, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b15, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b11, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b11, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b15, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b9, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b9, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b11, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b11, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b13, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b13, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b15, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b13, C_M256, 4);
+    for (int i = 0; i < 1; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    w_copy(r, acc, 4);
+}
+
+#endif
+#if POW_GEN == 5
+// pow_e64: 25 multiplications
+static inline void pow_e64(u64 *r, const u64 *a)
+{
+    u64 a2[1], acc[1], b1[1], b3[1], b5[1], b7[1], b9[1], b11[1], b13[1], b15[1], b17[1], b19[1], b21[1], b23[1], b25[1], b27[1], b29[1], b31[1];
+    w_copy(b1, a, 1); m_norm(b1, C_M64, 1);
+    SQR(a2, b1, C_M64, 1);
+    m_mul(b3, b1, a2, C_M64, 1);
+    m_mul(b5, b3, a2, C_M64, 1);
+    m_mul(b7, b5, a2, C_M64, 1);
+    m_mul(b9, b7, a2, C_M64, 1);
+    m_mul(b11, b9, a2, C_M64, 1);
+    m_mul(b13, b11, a2, C_M64, 1);
+    m_mul(b15, b13, a2, C_M64, 1);
+    m_mul(b17, b15, a2, C_M64, 1);
+    m_mul(b19, b17, a2, C_M64, 1);
+    m_mul(b21, b19, a2, C_M64, 1);
+    m_mul(b23, b21, a2, C_M64, 1);
+    m_mul(b25, b23, a2, C_M64, 1);
+    m_mul(b27, b25, a2, C_M64, 1);
+    m_mul(b29, b27, a2, C_M64, 1);
+    m_mul(b31, b29, a2, C_M64, 1);
+    w_copy(acc, b17, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b19, C_M64, 1);
+    for (int i = 0; i < 10; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b23, C_M64, 1);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b5, C_M64, 1);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b7, C_M64, 1);
+    for (int i = 0; i < 8; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b17, C_M64, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b27, C_M64, 1);
+    for (int i = 0; i < 8; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b31, C_M64, 1);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b13, C_M64, 1);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M64, 1);
+    m_mul(acc, acc, b1, C_M64, 1);
+    w_copy(r, acc, 1);
+}
+
+// pow_e128: 38 multiplications
+static inline void pow_e128(u64 *r, const u64 *a)
+{
+    u64 a2[2], acc[2], b1[2], b3[2], b5[2], b7[2], b9[2], b11[2], b13[2], b15[2], b17[2], b19[2], b21[2], b23[2], b25[2], b27[2], b29[2], b31[2];
+    w_copy(b1, a, 2); m_norm(b1, C_M128, 2);
+    SQR(a2, b1, C_M128, 2);
+    m_mul(b3, b1, a2, C_M128, 2);
+    m_mul(b5, b3, a2, C_M128, 2);
+    m_mul(b7, b5, a2, C_M128, 2);
+    m_mul(b9, b7, a2, C_M128, 2);
+    m_mul(b11, b9, a2, C_M128, 2);
+    m_mul(b13, b11, a2, C_M128, 2);
+    m_mul(b15, b13, a2, C_M128, 2);
+    m_mul(b17, b15, a2, C_M128, 2);
+    m_mul(b19, b17, a2, C_M128, 2);
+    m_mul(b21, b19, a2, C_M128, 2);
+    m_mul(b23, b21, a2, C_M128, 2);
+    m_mul(b25, b23, a2, C_M128, 2);
+    m_mul(b27, b25, a2, C_M128, 2);
+    m_mul(b29, b27, a2, C_M128, 2);
+    m_mul(b31, b29, a2, C_M128, 2);
+    w_copy(acc, b9, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b29, C_M128, 2);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b1, C_M128, 2);
+    for (int i = 0; i < 10; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b23, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b17, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b7, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b21, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b15, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b9, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b13, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b5, C_M128, 2);
+    for (int i = 0; i < 8; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b19, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b31, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b21, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b17, C_M128, 2);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b21, C_M128, 2);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b25, C_M128, 2);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b27, C_M128, 2);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M128, 2);
+    m_mul(acc, acc, b3, C_M128, 2);
+    w_copy(r, acc, 2);
+}
+
+// pow_e256: 57 multiplications
+static inline void pow_e256(u64 *r, const u64 *a)
+{
+    u64 a2[4], acc[4], b1[4], b3[4], b5[4], b7[4], b9[4], b11[4], b13[4], b15[4], b17[4], b19[4], b21[4], b23[4], b25[4], b27[4], b29[4], b31[4];
+    w_copy(b1, a, 4); m_norm(b1, C_M256, 4);
+    SQR(a2, b1, C_M256, 4);
+    m_mul(b3, b1, a2, C_M256, 4);
+    m_mul(b5, b3, a2, C_M256, 4);
+    m_mul(b7, b5, a2, C_M256, 4);
+    m_mul(b9, b7, a2, C_M256, 4);
+    m_mul(b11, b9, a2, C_M256, 4);
+    m_mul(b13, b11, a2, C_M256, 4);
+    m_mul(b15, b13, a2, C_M256, 4);
+    m_mul(b17, b15, a2, C_M256, 4);
+    m_mul(b19, b17, a2, C_M256, 4);
+    m_mul(b21, b19, a2, C_M256, 4);
+    m_mul(b23, b21, a2, C_M256, 4);
+    m_mul(b25, b23, a2, C_M256, 4);
+    m_mul(b27, b25, a2, C_M256, 4);
+    m_mul(b29, b27, a2, C_M256, 4);
+    m_mul(b31, b29, a2, C_M256, 4);
+    w_copy(acc, b29, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b31, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b9, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b25, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b13, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b29, C_M256, 4);
+    for (int i = 0; i < 2; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b13, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b27, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b25, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b31, C_M256, 4);
+    for (int i = 0; i < 8; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b31, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 3; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b1, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b11, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b25, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b31, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b11, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b29, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b13, C_M256, 4);
+    for (int i = 0; i < 4; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b19, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b25, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b7, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b5, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b3, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b11, C_M256, 4);
+    for (int i = 0; i < 7; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b27, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b23, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b15, C_M256, 4);
+    for (int i = 0; i < 6; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b27, C_M256, 4);
+    for (int i = 0; i < 9; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b21, C_M256, 4);
+    for (int i = 0; i < 5; i++) SQR(acc, acc, C_M256, 4);
+    m_mul(acc, acc, b9, C_M256, 4);
+    w_copy(r, acc, 4);
+}
+
+#endif
+#endif
 // generated by gen_tables.py from the node's constants.hpp
 __constant ulong BASE64[8] = {0xf70c6462eb2ae2d6UL, 0x927cb0e2c353f73eUL, 0xbf2f9516fc9c4330UL, 0xc15671f266593ff5UL, 0x762c297f71890b5eUL, 0x108c447e7ebcd488UL, 0xc24818761058e50eUL, 0x36fd1f3c7fa624b2UL};
 __constant ulong ROUND64[32] = {0x80b4847ee1d126d5UL, 0xc52a0d9a387a457bUL, 0x22e65c431bed21b2UL, 0x14667805c6955887UL, 0xe17b3ee0aa3cf44eUL, 0xd2cd9d698d6a1671UL, 0xdb425c815c0704feUL, 0x066c4ffd688e12a5UL, 0x419215840b275a8cUL, 0x369230ade1d36976UL, 0x6bab679cb1b90894UL, 0x2c1c295d2e646b3bUL, 0x3e59f4830d13644dUL, 0x1b0031adae0acaf8UL, 0x3796b541775d8e24UL, 0x2f3efa4806170292UL, 0x16075331aa74e4e4UL, 0xdae9d5b3ec6cefedUL, 0x2820ef5c65f86f0bUL, 0x7588f2cff28b3fc5UL, 0xa37049d63b598ca5UL, 0x3edd8b4d6ca62563UL, 0x43e59de592ba46a0UL, 0xcf164eec37b7f680UL, 0xffeeebd5c0653331UL, 0xebf298d3d723ccdaUL, 0xb2c336ac814e438dUL, 0xd0a3b74e43a31fb5UL, 0x1a6309def1115850UL, 0x156d245c87623bedUL, 0x81971caeb07b6180UL, 0x08cd67e5ce559832UL};
@@ -443,6 +1693,16 @@ static inline u64 load_be64(const uchar *p)
 
 // r += a (mod 2^(64 L))
 #define ADD(r, a, L) w_add(r, r, a, L)
+
+#ifdef POW_GEN
+#define POW_E64(r, a) pow_e64(r, a)
+#define POW_E128(r, a) pow_e128(r, a)
+#define POW_E256(r, a) pow_e256(r, a)
+#else
+#define POW_E64(r, a) m_pow_const(r, a, E64, C_M64, 1)
+#define POW_E128(r, a) m_pow_const(r, a, E128, C_M128, 2)
+#define POW_E256(r, a) m_pow_const(r, a, E256, C_M256, 4)
+#endif
 
 // BC3Mix512 of 64 bytes -> 32 bytes
 static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, __global const u64 *pow128,
@@ -491,8 +1751,8 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
     // 32 rounds on 64-bit words
     for (int i = 0; i < 32; i++) {
         u64 t, u, p1, p2, d1, d2, d3, d4, pw;
-        f_sig0(&t, &c2, 1); t ^= c1; m_pow_const(&p1, &t, E64, C_M64, 1);
-        f_sig1(&t, &c4, 1); t ^= c3; m_pow_const(&p2, &t, E64, C_M64, 1);
+        f_sig0(&t, &c2, 1); t ^= c1; POW_E64(&p1, &t);
+        f_sig1(&t, &c4, 1); t ^= c3; POW_E64(&p2, &t);
         d1 = p1 + rotate(c6, (u64)57) + rotate(c5, (u64)13);
         d2 = p2 + (c7 ^ (c5 & (c6 ^ c7))) + ((c1 & c4) | (c8 & (c1 | c4)));
         f_Sig0(&t, &c7, 1); d3 = c8 + t + ROUND64[i];
@@ -513,8 +1773,8 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
     u64 f1[2] = {c5, c1}, f2[2] = {c6, c2}, f3[2] = {c7, c3}, f4[2] = {c8, c4};
     for (int i = 0; i < 16; i++) {
         u64 t[2], u[2], a[2], b[2], c[2], d[2], n1[2], n2[2], n3[2], n4[2];
-        f_beta(t, f3, 2); w_xor(t, t, f1, 2); m_pow_const(a, t, E128, C_M128, 2);
-        f_beta(t, f4, 2); w_xor(t, t, f2, 2); m_pow_const(b, t, E128, C_M128, 2);
+        f_beta(t, f3, 2); w_xor(t, t, f1, 2); POW_E128(a, t);
+        f_beta(t, f4, 2); w_xor(t, t, f2, 2); POW_E128(b, t);
         w_xor(t, f2, f4, 2); f_sig0(u, t, 2); ADD(a, u, 2); f_ch(u, f2, f3, f4, 2); ADD(a, u, 2);
         w_xor(t, f1, f3, 2); f_sig1(u, t, 2); ADD(b, u, 2); f_maj(u, f1, f2, f3, 2); ADD(b, u, 2);
         w_not(n1, f1, 2); w_not(n2, f2, 2); w_not(n3, f3, 2); w_not(n4, f4, 2);
@@ -534,12 +1794,12 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
     for (int i = 0; i < 16; i++) {
         u64 t[4], u[4], j1[4], j2[4], j3[4], j4[4], q1[4], q2[4];
         u64 j5[4], j6[4], j7[4], j8[4], j9[4], j10[4], j11[4], j12[4];
-        w_rol(t, h1, 11, 4); w_xor(t, t, h2, 4); m_pow_const(j1, t, E256, C_M256, 4);
+        w_rol(t, h1, 11, 4); w_xor(t, t, h2, 4); POW_E256(j1, t);
         w_xor(t, h1, h2, 4); f_beta(u, t, 4); ADD(j1, u, 4);
-        w_not(t, h2, 4); f_beta(u, t, 4); w_xor(t, u, h1, 4); m_pow_const(j2, t, E256, C_M256, 4);
+        w_not(t, h2, 4); f_beta(u, t, 4); w_xor(t, u, h1, 4); POW_E256(j2, t);
         f_gamma(u, h1, h2, 4); ADD(j2, u, 4);
-        m_pow_const(q1, j1, E256, C_M256, 4);
-        m_pow_const(q2, j2, E256, C_M256, 4);
+        POW_E256(q1, j1);
+        POW_E256(q2, j2);
         f_gamma(j3, j1, j2, 4); ADD(j3, q1, 4);
         for (int k = 0; k < 4; k++) u[k] = ROUND256[i][k];
         ADD(j3, u, 4);
@@ -578,12 +1838,18 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
     for (int i = 0; i < 64; i++) {
         u64 t[4], u[4], k1[4], k2[4], k3[4], fc[4];
         for (int k = 0; k < 4; k++) fc[k] = FINAL256[i][k];
-        m_fixed_power(k1, u1, pow256, C_F256, 4); f_beta(u, u2, 4); ADD(k1, u, 4);
-        m_fixed_power(k2, u2, pow256, C_F256, 4); f_gamma(u, u1, u2, 4); ADD(k2, u, 4);
+        m_fixed_power256(k1, u1, pow256, C_F256); f_beta(u, u2, 4); ADD(k1, u, 4);
+        m_fixed_power256(k2, u2, pow256, C_F256); f_gamma(u, u1, u2, 4); ADD(k2, u, 4);
         f_ch(u, k1, u2, u1, 4); ADD(k2, u, 4);
         // inverse of k2 modulo F256 (0 stays 0): k2 ^ (p - 2)
         w_copy(t, k2, 4); m_norm(t, C_F256, 4);
+#if defined(SAFEGCD_INV)
+        m_inv_sg(k3, t, C_F256, MINV62_F256);
+#elif !defined(EUCLID_INV)
         m_pow_ones(k3, t, 240, 16, 0x72edUL, C_F256);
+#else
+        m_inv(k3, t, C_F256);
+#endif
         f_beta(u, u1, 4); ADD(k3, u, 4);
         w_xor(t, u2, k1, 4); w_xor(t, t, fc, 4); f_beta(u, t, 4); ADD(k3, u, 4);
         u64 nu2[4], nu1[4];

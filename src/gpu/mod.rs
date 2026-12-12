@@ -3,6 +3,7 @@
 //! invalid shares.
 
 pub mod bc3_cl;
+pub mod bc3_tables;
 pub mod blake2b_cl;
 pub mod cl;
 pub mod dgb_cl;
