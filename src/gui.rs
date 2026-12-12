@@ -42,7 +42,7 @@ const ALGOS: [(&str, engine::Algo, &str); 14] = [
     ("blake2b", engine::Algo::Blake2b, "BLAKE2b  -  GPU  (Bitcoin Knots Cash)"),
     ("randomnorth", engine::Algo::RandomNorth, "RandomNorth  -  CPU  (TrueNorth)"),
     ("verushash", engine::Algo::VerusHash, "VerusHash  -  CPU  (Verus)"),
-    ("bc3hash", engine::Algo::Bc3Hash, "BC3Hash  -  CPU  (BitcoinIII)"),
+    ("bc3hash", engine::Algo::Bc3Hash, "BC3Hash  -  GPU + CPU  (BitcoinIII)"),
 ];
 
 /// Semibold text at this size.
@@ -322,7 +322,7 @@ impl App {
             return;
         }
         let gpu_capable = algo.gpu_capable() && !self.gpus.is_empty();
-        if algo == engine::Algo::QPow && (none_ticked || !gpu_capable) && self.s.threads == 0 {
+        if matches!(algo, engine::Algo::QPow | engine::Algo::Bc3Hash) && (none_ticked || !gpu_capable) && self.s.threads == 0 {
             self.error = Some("Pick at least one CPU thread or a graphics card.".into());
             return;
         }

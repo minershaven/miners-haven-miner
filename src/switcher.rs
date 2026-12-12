@@ -165,7 +165,7 @@ impl Device {
             Device::Cpu { .. } => matches!(algo, Algo::RandomX | Algo::RandomNorth | Algo::VerusHash | Algo::Bc3Hash),
             Device::Gpu { index, .. } => match algo {
                 Algo::Pearl => pearl_cards.contains(index),
-                a => a.gpu() || a == Algo::QPow,
+                a => a.gpu() || a == Algo::QPow || a == Algo::Bc3Hash,
             },
         }
     }
@@ -225,6 +225,7 @@ fn run_bench(dev: &Device, algo: Algo, light: bool, log: &Log) -> f64 {
         (Device::Cpu { threads }, Algo::VerusHash) => crate::verusminer::bench(*threads, secs, quiet),
         (Device::Cpu { threads }, Algo::Bc3Hash) => crate::bc3miner::bench(*threads, secs, quiet),
         (Device::Gpu { index, .. }, Algo::QPow) => crate::gpu::bench_qpow(&[*index], secs, quiet),
+        (Device::Gpu { index, .. }, Algo::Bc3Hash) => crate::bc3miner::bench_gpu(&[*index], secs, quiet),
         (Device::Gpu { index, .. }, Algo::Autolykos) => crate::ergominer::bench(&[*index], secs, quiet),
         (Device::Gpu { index, .. }, Algo::Blake2b) => crate::blake2bminer::bench(&[*index], secs, quiet),
         (Device::Gpu { index, .. }, Algo::Pearl) => crate::pearlminer::bench_gpu(*index, secs, log).unwrap_or(0.0),

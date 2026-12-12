@@ -130,7 +130,7 @@ fn main() {
     let cpu = rx::cpu_flags();
     let cores = num_cpus::get();
     // Quantus on a PC with a GPU: the GPU does the work unless --threads asks for CPU threads too
-    let qtc_gpu = engine::coin(&args.coin).map(|c| c.algo == engine::Algo::QPow).unwrap_or(false) && !gpu::list_gpus().is_empty();
+    let qtc_gpu = engine::coin(&args.coin).map(|c| matches!(c.algo, engine::Algo::QPow | engine::Algo::Bc3Hash)).unwrap_or(false) && !gpu::list_gpus().is_empty();
     let threads = match args.threads {
         Some(t) => if qtc_gpu { t } else { t.max(1) },
         None if qtc_gpu && args.bench.is_none() => 0,
@@ -151,8 +151,9 @@ fn main() {
                 println!(" benchmark RandomX: {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
             }
             engine::Algo::Bc3Hash => {
-                let rate = mhminer::bc3miner::bench(threads, secs, log);
-                println!(" benchmark BC3Hash: {} with {threads} threads", hr(rate));
+                let g = mhminer::bc3miner::bench_gpu(&args.gpus, secs, log.clone());
+                let rate = if args.threads == Some(0) { 0.0 } else { mhminer::bc3miner::bench(threads.max(1), secs, log) };
+                println!(" benchmark BC3Hash: CPU {} with {} threads, GPU {}", hr(rate), threads.max(1), hr(g));
             }
             engine::Algo::VerusHash => {
                 let rate = mhminer::verusminer::bench(threads, secs, log);

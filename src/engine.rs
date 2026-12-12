@@ -35,7 +35,7 @@ pub enum Algo {
     RandomNorth,
     /// Verus (VRSC): VerusHash 2.2 over Equihash-style stratum, CPU
     VerusHash,
-    /// BitcoinIII (BC3): BC3Hash over Bitcoin-style stratum, CPU
+    /// BitcoinIII (BC3): BC3Hash over Bitcoin-style stratum, graphics card and CPU
     Bc3Hash,
 }
 
@@ -64,7 +64,7 @@ impl Algo {
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
-        self.gpu() || self == Algo::QPow || self == Algo::Pearl
+        self.gpu() || self == Algo::QPow || self == Algo::Pearl || self == Algo::Bc3Hash
     }
 }
 

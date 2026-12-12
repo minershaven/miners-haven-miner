@@ -1,36 +1,47 @@
-//! BitcoinIII (BC3) on the CPU: BC3Hash over Bitcoin-style stratum. The hash input is the plain
+//! BitcoinIII (BC3) on graphics cards and the CPU: BC3Hash over Bitcoin-style stratum. The hash input is the plain
 //! 80-byte header with the version the pool sends (bit 0x800 marks a BC3Hash block), and the result
 //! is compared with the share target as a little-endian number, like Bitcoin.
 
 use crate::bc3;
 use crate::dgbminer::{hash_difficulty, parse_notify, short_diff, Client, Msg, Work};
 use crate::engine::{spawn_meter, Backend, Config, Log, Stats};
+use crate::gpu::bc3_cl::{target_limbs, Bc3Gpu};
+use crate::gpu::cl::GpuInfo;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Hashes between two looks at the job: a hash takes about a millisecond, so this keeps a thread
 /// on an old job for a few milliseconds at most.
 const BATCH: u64 = 4;
+/// A graphics card works in calls of about this long, so it follows a new job quickly.
+const KERNEL_MIN_SECS: f64 = 0.10;
+const KERNEL_MAX_SECS: f64 = 0.35;
 
 pub(crate) struct Shared {
     work: RwLock<Option<Arc<Work>>>,
     work_gen: AtomicU64,
     diff: AtomicU64,
     pub stop: Arc<AtomicBool>,
+    /// one counter per CPU thread, then one per graphics card
     hashes: Vec<AtomicU64>,
+    rates: Vec<Mutex<f64>>,
 }
 
 impl Shared {
     fn new(threads: usize) -> Arc<Shared> {
+        Shared::with_gpus(threads, 0)
+    }
+    fn with_gpus(threads: usize, gpus: usize) -> Arc<Shared> {
         Arc::new(Shared {
             work: RwLock::new(None),
             work_gen: AtomicU64::new(0),
             diff: AtomicU64::new(1f64.to_bits()),
             stop: Arc::new(AtomicBool::new(false)),
-            hashes: (0..threads).map(|_| AtomicU64::new(0)).collect(),
+            hashes: (0..threads + gpus).map(|_| AtomicU64::new(0)).collect(),
+            rates: (0..gpus).map(|_| Mutex::new(0.0)).collect(),
         })
     }
     fn total(&self) -> u64 {
@@ -56,8 +67,10 @@ impl Backend for Bc3Miner {
 }
 
 pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log: Log) -> Box<dyn Backend> {
-    let threads = cfg.threads.max(1);
-    let shared = Shared::new(threads);
+    let gpus: Vec<GpuInfo> = crate::gpu::list_gpus().into_iter().filter(|g| cfg.gpus.is_empty() || cfg.gpus.contains(&g.index)).collect();
+    // with a graphics card the CPU threads are optional; without one the CPU does the mining
+    let threads = if gpus.is_empty() { cfg.threads.max(1) } else { cfg.threads };
+    let shared = Shared::with_gpus(threads, gpus.len());
     let client = Client::new();
     let mut handles = Vec::new();
     if !bc3::ready() {
@@ -65,6 +78,9 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
         log("BC3Hash self-test failed on this computer: not mining BitcoinIII. Please report this to Miners Haven.");
         stats.set_status("BC3Hash self-test failed");
         return Box::new(Bc3Miner { shared, client, handles });
+    }
+    for g in &gpus {
+        log(&format!("GPU{} {}", g.index, g.name));
     }
     let (tx, rx) = mpsc::channel::<Msg>();
     {
@@ -74,6 +90,35 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
     for t in 0..threads {
         let (sh, c) = (shared.clone(), client.clone());
         handles.push(std::thread::spawn(move || worker(t, sh, Some(c))));
+    }
+    for (i, g) in gpus.iter().cloned().enumerate() {
+        let (sh, c, lg) = (shared.clone(), client.clone(), log.clone());
+        if let Ok(h) = std::thread::Builder::new().stack_size(64 << 20).spawn(move || gpu_worker(i, threads, g, sh, c, lg)) {
+            handles.push(h);
+        }
+    }
+    if !gpus.is_empty() {
+        let (sh, st, lg, gs) = (shared.clone(), stats.clone(), log.clone(), gpus.clone());
+        handles.push(std::thread::spawn(move || {
+            let sensors = crate::gpu::sensors::Sensors::new();
+            let mut hot = Instant::now() - Duration::from_secs(600);
+            while !sh.stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(2));
+                let mut lines = Vec::new();
+                let mut hottest = 0u32;
+                for (i, g) in gs.iter().enumerate() {
+                    let rd = sensors.read(g.nvidia, g.pci_bus, g.nvidia_index);
+                    hottest = hottest.max(rd.temp_c.unwrap_or(0));
+                    lines.push(format!("GPU{} {}   {:>11}   {}", g.index, g.name, crate::engine::hr(*sh.rates[i].lock().unwrap()), rd.text()));
+                    if rd.temp_c.unwrap_or(0) >= 85 && hot.elapsed() > Duration::from_secs(300) {
+                        hot = Instant::now();
+                        lg(&format!("GPU{} is running hot ({}C) - check its fans and airflow", g.index, rd.temp_c.unwrap()));
+                    }
+                }
+                st.gpu_temp.store(hottest as u64, Ordering::Relaxed);
+                *st.devices.lock().unwrap() = lines;
+            }
+        }));
     }
     {
         let sh = shared.clone();
@@ -107,6 +152,72 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
         }));
     }
     Box::new(Bc3Miner { shared, client, handles })
+}
+
+/// Open a card: build the kernel and compare its hashes with the CPU.
+fn open_gpu(info: &GpuInfo) -> Result<Bc3Gpu, String> {
+    let mut g = Bc3Gpu::open(info)?;
+    g.self_check(64)?;
+    Ok(g)
+}
+
+fn gpu_worker(gi: usize, threads: usize, info: GpuInfo, sh: Arc<Shared>, client: Client, log: Log) {
+    let name = format!("GPU{}", info.index);
+    log(&format!("{name}: preparing the BC3Hash kernel (this can take a minute the first time)"));
+    let mut gpu = match open_gpu(&info) {
+        Ok(g) => g,
+        Err(e) => { log(&format!("{name}: could not start: {e}")); return; }
+    };
+    log(&format!("{name}: BC3Hash kernel ready (checked against the CPU)"));
+    let mut batch: usize = 1 << 10;
+    // extranonce2: cards count down from 0xff in the top byte (CPU threads count up from 0)
+    let mut en2_counter: u64 = 0;
+    while !sh.stop.load(Ordering::Relaxed) {
+        let seen = sh.work_gen.load(Ordering::SeqCst);
+        let Some(work) = sh.work.read().unwrap().clone() else {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        };
+        let n = work.en2_size.clamp(1, 8);
+        let bits = 8 * n as u64 - 8;
+        let mask = if bits == 0 { 0 } else { (1u64 << bits) - 1 };
+        let val = (((0xff - gi as u64) & 0xff) << bits).wrapping_add(en2_counter & mask);
+        en2_counter += 1;
+        let en2: Vec<u8> = val.to_be_bytes()[8 - n..].to_vec();
+        let mut header = work.header(&en2);
+        if let Err(e) = gpu.set_header(&header) {
+            log(&format!("{name}: {e}"));
+            std::thread::sleep(Duration::from_secs(5));
+            continue;
+        }
+        let mut nonce: u64 = 0;
+        while nonce < (1u64 << 32) {
+            if sh.work_gen.load(Ordering::Relaxed) != seen || sh.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let diff = f64::from_bits(sh.diff.load(Ordering::Relaxed));
+            let count = batch.min(((1u64 << 32) - nonce) as usize);
+            let t0 = Instant::now();
+            let found = match gpu.search(nonce as u32, &target_limbs(diff), count) {
+                Ok(f) => f,
+                Err(e) => { log(&format!("{name}: {e}")); std::thread::sleep(Duration::from_secs(5)); break; }
+            };
+            let dt = t0.elapsed().as_secs_f64();
+            nonce += count as u64;
+            sh.hashes[threads + gi].fetch_add(count as u64, Ordering::Relaxed);
+            *sh.rates[gi].lock().unwrap() = count as f64 / dt.max(1e-6);
+            if dt < KERNEL_MIN_SECS && batch < (1 << 26) { batch *= 2; } else if dt > KERNEL_MAX_SECS && batch > 64 { batch /= 2; }
+            for nc in found {
+                header[76..].copy_from_slice(&nc.to_le_bytes());
+                let h = bc3::hash(&header);
+                if hash_difficulty(&h) >= diff {
+                    client.submit(&work, &en2, nc);
+                } else if hash_difficulty(&h) < diff * 0.99 {
+                    log(&format!("{name}: a GPU result failed the CPU check (unstable overclock?)"));
+                }
+            }
+        }
+    }
 }
 
 fn worker(tid: usize, sh: Arc<Shared>, client: Option<Client>) {
@@ -172,6 +283,42 @@ pub fn bench(threads: usize, secs: u64, _log: Log) -> f64 {
         let _ = h.join();
     }
     rate
+}
+
+/// GPU benchmark: total hashrate of the selected graphics cards over `secs` seconds.
+pub fn bench_gpu(gpus: &[usize], secs: u64, log: Log) -> f64 {
+    let infos: Vec<_> = crate::gpu::list_gpus().into_iter().filter(|g| gpus.is_empty() || gpus.contains(&g.index)).collect();
+    let mut total = 0.0;
+    for info in infos {
+        let t = Instant::now();
+        let mut g = match open_gpu(&info) {
+            Ok(g) => g,
+            Err(e) => { log(&format!("GPU{}: {e}", info.index)); continue; }
+        };
+        log(&format!("GPU{} {}: kernel built and checked against the CPU in {:.1}s", info.index, info.name, t.elapsed().as_secs_f64()));
+        let _ = g.set_header(&[9u8; 80]);
+        let none = [0u64; 4];
+        let mut batch = 1usize << 10;
+        let mut n = 0u32;
+        for _ in 0..10 {
+            let t = Instant::now();
+            let _ = g.search(n, &none, batch);
+            n = n.wrapping_add(batch as u32);
+            let dt = t.elapsed().as_secs_f64();
+            if dt < KERNEL_MIN_SECS && batch < (1 << 26) { batch *= 2; } else if dt > KERNEL_MAX_SECS && batch > 64 { batch /= 2; }
+        }
+        let t0 = Instant::now();
+        let mut done = 0u64;
+        while t0.elapsed().as_secs() < secs {
+            let _ = g.search(n, &none, batch);
+            n = n.wrapping_add(batch as u32);
+            done += batch as u64;
+        }
+        let r = done as f64 / t0.elapsed().as_secs_f64();
+        log(&format!("GPU{} {}: {}  (batch {batch})", info.index, info.name, crate::engine::hr(r)));
+        total += r;
+    }
+    total
 }
 
 #[cfg(test)]
