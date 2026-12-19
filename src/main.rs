@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
@@ -82,7 +82,7 @@ struct Args {
     #[arg(long)]
     bench: Option<u64>,
 
-    /// Check that this machine computes RandomX, RandomNorth, BC3Hash and Yespower hashes correctly, then exit
+    /// Check that this machine computes RandomX, RandomNorth, BC3Hash, Yespower and Epic Cash hashes correctly, then exit
     #[arg(long)]
     selftest: bool,
 
@@ -121,11 +121,12 @@ fn main() {
         res.extend(mhminer::northminer::selftest());
         res.extend(mhminer::bc3::selftest());
         res.extend(mhminer::yespowerminer::selftest());
+        res.extend(mhminer::epicminer::selftest());
         for (input, pass) in &res {
             println!(" selftest {:<28} {}", format!("\"{input}\""), if *pass { "OK" } else { "FAILED" });
         }
         let ok = res.iter().all(|r| r.1);
-        println!("{}", if ok { " RandomX, RandomNorth, BC3Hash and Yespower are computing correct hashes on this machine." } else { " self-test FAILED." });
+        println!("{}", if ok { " RandomX, RandomNorth, BC3Hash, Yespower and Epic Cash (RandomX, ProgPoW) are computing correct hashes on this machine." } else { " self-test FAILED." });
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -152,7 +153,7 @@ fn main() {
 
     if let Some(secs) = args.bench {
         match coin.algo {
-            engine::Algo::RandomX => {
+            engine::Algo::RandomX | engine::Algo::EpicRandomX => {
                 println!(" {}", hp.describe());
                 let rate = rxminer::bench(threads, args.light, secs, log);
                 println!(" benchmark RandomX: {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
@@ -250,7 +251,7 @@ fn main() {
 
     println!(" coin      {} - {}  ({})", coin.symbol, coin.algo.name(), if args.solo { "SOLO" } else { "PPLNS" });
     println!(" pool      {}", pools.join(", "));
-    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth) {
+    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::EpicRandomX) {
         println!(" threads   {threads} of {cores} cores, {} mode", if args.light { "light (256 MB)" } else { "fast (2 GB)" });
         println!(" cpu       JIT {}  AES {}", yes(cpu & rx::FLAG_JIT != 0), yes(cpu & rx::FLAG_HARD_AES != 0));
         println!(" memory    {}", hp.describe());
@@ -261,7 +262,7 @@ fn main() {
 
     let login = match &args.user {
         Some(u) => u.clone(),
-        None if args.pool.is_empty() => format!("{wallet}.{}", args.worker),
+        None if args.pool.is_empty() => engine::worker_login(coin.algo, &wallet, &args.worker),
         None => wallet.clone(),
     };
     let cfg = Config { algo: coin.algo, pools, login, pass: args.pass.clone(), threads, light: args.light, gpus: args.gpus.clone() };

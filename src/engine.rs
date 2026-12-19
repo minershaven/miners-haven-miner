@@ -45,6 +45,10 @@ pub enum Algo {
     MercaHash,
     /// Havenite (HAVN), CPU side: Yespower 1.0 (N=2048, r=32, "Havenite/Yespower/v1") over Bitcoin-style stratum
     Yespower,
+    /// Epic Cash (EPIC), CPU side: standard RandomX over Epic's own stratum (pre_pow header, big-endian nonce)
+    EpicRandomX,
+    /// Epic Cash (EPIC), graphics card side: ProgPoW 0.9.2 (Parity's version) over Epic's stratum
+    EpicProgPow,
 }
 
 impl Algo {
@@ -68,11 +72,13 @@ impl Algo {
             Algo::Etchash => "Etchash",
             Algo::MercaHash => "MercaHash V2",
             Algo::Yespower => "Yespower",
+            Algo::EpicRandomX => "RandomX (Epic)",
+            Algo::EpicProgPow => "ProgPoW (Epic)",
         }
     }
     /// GPU only (no CPU mining)
     pub fn gpu(self) -> bool {
-        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Etchash)
+        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::EpicProgPow | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Etchash)
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
@@ -118,7 +124,23 @@ pub const COINS: &[Coin] = &[
     // Havenite mines with two algorithms: KawPoW on graphics cards, Yespower on processors
     Coin { id: "havn", symbol: "HAVN", name: "Havenite (KawPoW)", algo: Algo::KawPow, port: 3731, us: true, mh: true },
     Coin { id: "havn-yespower", symbol: "HAVN", name: "Havenite (Yespower)", algo: Algo::Yespower, port: 3751, us: true, mh: true },
+    // Epic Cash mines with two algorithms too: RandomX on processors, ProgPoW on graphics cards (EU server only)
+    Coin { id: "epic", symbol: "EPIC", name: "Epic Cash (RandomX)", algo: Algo::EpicRandomX, port: 3791, us: false, mh: true },
+    Coin { id: "epic-progpow", symbol: "EPIC", name: "Epic Cash (ProgPoW)", algo: Algo::EpicProgPow, port: 3811, us: false, mh: true },
 ];
+
+/// The login for `wallet` and a worker name. Epic Cash logins are Epicbox addresses that may carry
+/// an @domain: the Miners Haven pool takes the worker after '#' there, since a '.' would read as part
+/// of the domain.
+pub fn worker_login(algo: Algo, wallet: &str, worker: &str) -> String {
+    if worker.is_empty() {
+        wallet.to_string()
+    } else if matches!(algo, Algo::EpicRandomX | Algo::EpicProgPow) && wallet.contains('@') {
+        format!("{wallet}#{worker}")
+    } else {
+        format!("{wallet}.{worker}")
+    }
+}
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
     let id = id.to_lowercase();
@@ -197,6 +219,9 @@ pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: 
     let large = large || (c.algo == Algo::Bc3Hash && !crate::gpu::list_gpus().is_empty());
     // EXCC: a card finds a difficulty-1 share every few hundredths of a second, so it starts on the higher port too
     let large = large || c.algo == Algo::Equihash1445;
+    // Epic on a card: the normal GPU port starts at difficulty 200,000, a few dozen shares a second for
+    // one card, and the pool closes connections that send faster than it can check shares
+    let large = large || c.algo == Algo::EpicProgPow;
     let port = c.port + solo_off + if large { 1 } else { 0 } + gpu_port;
     let eu = format!("{HOST_EU}:{port}");
     let us = format!("{HOST_US}:{port}");
@@ -219,7 +244,7 @@ pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: 
 pub fn pool_id(coin_id: &str, solo: bool) -> String {
     let c = coin(coin_id).map(|c| c.id).unwrap_or(coin_id);
     // the pool names on the site differ from a few of the miner's coin ids
-    let c = match c { "prl" => "pearl", "erg" => "ergo", "north" => "truenorth", other => other };
+    let c = match c { "prl" => "pearl", "erg" => "ergo", "north" => "truenorth", "epic" => "epic-randomx", other => other };
     format!("{c}-{}", if solo { "solo" } else { "pplns" })
 }
 
@@ -232,6 +257,8 @@ mod pool_id_tests {
         assert_eq!(super::pool_id("north", true), "truenorth-solo");
         assert_eq!(super::pool_id("prl", false), "pearl-pplns");
         assert_eq!(super::pool_id("abrs", true), "abrs-solo");
+        assert_eq!(super::pool_id("epic", false), "epic-randomx-pplns");
+        assert_eq!(super::pool_id("epic-progpow", true), "epic-progpow-solo");
     }
 }
 
@@ -394,7 +421,7 @@ impl Engine {
         let backend = match cfg.algo {
             Algo::RandomX => crate::rxminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::QPow => crate::qtcminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash | Algo::EpicProgPow => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Pearl => crate::pearlminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Skein | Algo::Qubit => crate::dgbminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Autolykos => crate::ergominer::start(&cfg, route.clone(), stats.clone(), log.clone()),
@@ -405,6 +432,7 @@ impl Engine {
             Algo::MercaHash => crate::mcaminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Yespower => crate::yespowerminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::EpicRandomX => crate::epicminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
         let report = Arc::new(AtomicBool::new(false));
@@ -501,7 +529,7 @@ mod port_tests {
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
             ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711),
-            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771)];
+            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }

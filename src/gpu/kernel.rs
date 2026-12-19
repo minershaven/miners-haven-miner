@@ -212,7 +212,7 @@ pub fn search_source(v: &Variant, prog_seed: u64) -> String {
             "seed_lo = st[0]; seed_hi = st[1];",
             "for (int i = 0; i < 8; i++) st[i] = seed8[i]; for (int i = 0; i < 8; i++) st[8 + i] = digest[i]; for (int i = 16; i < 25; i++) st[i] = 0; st[17] = 1u; st[24] = 0x80008081u;",
         ),
-        Kind::Z => (
+        Kind::Z | Kind::Epic => (
             "for (int i = 10; i < 25; i++) st[i] = 0;",
             "seed_lo = bswap32(st[1]); seed_hi = bswap32(st[0]);",
             "for (int i = 0; i < 8; i++) st[i] = header[i]; st[8] = seed_lo; st[9] = seed_hi; for (int i = 0; i < 8; i++) st[10 + i] = digest[i]; for (int i = 18; i < 25; i++) st[i] = 0;",

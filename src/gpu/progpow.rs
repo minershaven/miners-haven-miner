@@ -14,6 +14,8 @@ pub enum Kind {
     Evr,
     Firo,
     Z,
+    /// Epic Cash: ProgPoW 0.9.2 as written (ProgPowZ's keccak but the standard math-op order)
+    Epic,
 }
 
 /// The parameters that differ between the ProgPoW coins.
@@ -43,6 +45,11 @@ pub const FIROPOW: Variant = Variant {
 };
 pub const PROGPOWZ: Variant = Variant {
     kind: Kind::Z, epoch_length: 30000, full_init: 1 << 30, full_growth: 1 << 23, parents: 256,
+    period: 50, cnt_cache: 12, cnt_math: 20,
+};
+/// Epic Cash's ProgPoW (0.9.2, Parity's implementation): the ethash DAG and ProgPowZ's period and counts.
+pub const PROGPOW_EPIC: Variant = Variant {
+    kind: Kind::Epic, epoch_length: 30000, full_init: 1 << 30, full_growth: 1 << 23, parents: 256,
     period: 50, cnt_cache: 12, cnt_math: 20,
 };
 
@@ -495,14 +502,14 @@ pub fn seed_state(kind: Kind, header: &[u32; 8], nonce: u64) -> ([u32; 8], u32, 
             st[10] = 1;
             st[18] = 0x80008081;
         }
-        Kind::Z => {}
+        Kind::Z | Kind::Epic => {}
     }
     keccak_f800(&mut st);
     let mut s8 = [0u32; 8];
     s8.copy_from_slice(&st[..8]);
     match kind {
         // ProgPowZ takes the first 8 bytes as a big-endian number
-        Kind::Z => (s8, st[1].swap_bytes(), st[0].swap_bytes()),
+        Kind::Z | Kind::Epic => (s8, st[1].swap_bytes(), st[0].swap_bytes()),
         _ => (s8, st[0], st[1]),
     }
 }
@@ -521,7 +528,7 @@ pub fn final_hash(kind: Kind, header: &[u32; 8], seed8: &[u32; 8], seed_lo: u32,
             st[17] = 1;
             st[24] = 0x80008081;
         }
-        Kind::Z => {
+        Kind::Z | Kind::Epic => {
             st[..8].copy_from_slice(header);
             st[8] = seed_lo;
             st[9] = seed_hi;

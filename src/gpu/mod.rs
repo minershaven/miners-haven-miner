@@ -1,5 +1,5 @@
 //! GPU backend for the DAG coins: the ProgPoW family (KawPoW for NEOX and ABRS, FiroPoW for FIRO,
-//! ProgPowZ for ZANO) and Etchash (ETC), which reads the same DAG.
+//! ProgPowZ for ZANO, Epic Cash's ProgPoW 0.9.2) and Etchash (ETC), which reads the same DAG.
 //! Every GPU result is re-checked on the CPU before it is sent, so a bad overclock can't send
 //! invalid shares.
 
@@ -34,6 +34,7 @@ pub fn variant(algo: Algo) -> Variant {
         Algo::FiroPow => progpow::FIROPOW,
         Algo::EvrProgPow => progpow::EVRPROGPOW,
         Algo::ProgPowZ => progpow::PROGPOWZ,
+        Algo::EpicProgPow => progpow::PROGPOW_EPIC,
         Algo::Etchash => progpow::ETCHASH,
         _ => progpow::KAWPOW,
     }
@@ -123,6 +124,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
     let proto = match cfg.algo {
         Algo::ProgPowZ => Proto::EthProxy,
         Algo::Etchash => Proto::EthStratum,
+        Algo::EpicProgPow => Proto::Epic,
         _ => Proto::Stratum,
     };
     let client = PoolClient::new(proto);
@@ -168,7 +170,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
                         if same {
                             continue;
                         }
-                        let d = job.difficulty(sh.variant.kind == progpow::Kind::Z);
+                        let d = job.difficulty(matches!(sh.variant.kind, progpow::Kind::Z | progpow::Kind::Epic));
                         let dt = if d >= 1000.0 { format!("{}", d.round() as u64) } else { format!("{d:.3}") };
                         st.height.store(job.height, Ordering::Relaxed);
                         st.difficulty.store(d.round() as u64, Ordering::Relaxed);
@@ -288,6 +290,9 @@ fn gpu_worker(i: usize, info: GpuInfo, sh: Arc<Shared>, st: Arc<Stats>, log: Log
             let gpu_bits = (i as u64 & 0xff) << (free - 8);
             let rnd = random_u64() & ((1u64 << (free - 8)) - 1) & !0xffff_ffff; // leave room to count up
             nonce = if pl > 0 { p << free } else { 0 } | gpu_bits | rnd;
+            if v.kind == progpow::Kind::Epic {
+                nonce &= i64::MAX as u64; // the Epic pool reads nonces as signed 64-bit numbers
+            }
             prefix = Some(job.nonce_prefix.clone());
         }
         let header = progpow::header_words(&job.header);
@@ -333,6 +338,7 @@ pub fn bench(algo: Algo, gpus: &[usize], secs: u64, log: Log) -> f64 {
         Algo::FiroPow => 850,
         Algo::EvrProgPow => 178,
         Algo::ProgPowZ => 100,
+        Algo::EpicProgPow => 128,
         _ => 180,
     };
     let infos: Vec<GpuInfo> = list_gpus().into_iter().filter(|g| gpus.is_empty() || gpus.contains(&g.index)).collect();

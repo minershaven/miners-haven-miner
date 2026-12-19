@@ -17,6 +17,7 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | ABRS | KawPoW | GPU |
 | FiloPOW (FPOW) | KawPoW | GPU |
 | SealNet (SLNT) | KawPoW | GPU |
+| Epic Cash (EPIC) | ProgPoW (Epic) as `epic-progpow`, RandomX (Epic) as `epic` | GPU / CPU |
 | Firo (FIRO) | FiroPoW | GPU |
 | Zano (ZANO) | ProgPowZ | GPU |
 | QRL | RandomX | CPU |
@@ -25,6 +26,8 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | Bitcoin Knots Cash (XBTC) | BLAKE2b | GPU (low-difficulty GPU port; BLAKE2b ASICs use the pool directly) |
 | Ethereum Classic (ETC) | Etchash | GPU with 6 GB or more |
 | Mercatura (MCA) | MercaHash V2 | GPU (16 MB of graphics memory per hash in flight) and CPU |
+
+Epic Cash wallets are Epicbox addresses (52 characters starting with `es`, optionally `@domain`); the Epic pools run on the EU server only.
 
 DigiByte Skein and Qubit (GPU) are still in the miner for other pools; Miners Haven no longer runs those two pools.
 
@@ -59,7 +62,7 @@ mhminer --coin xbtc --wallet YOUR_XBTC_ADDRESS --worker rig1
 
 | Option | Meaning |
 | --- | --- |
-| `--coin X` | qrl, qtc, abrs, fpow, slnt, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
+| `--coin X` | qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
 | `--solo` | mine SOLO instead of PPLNS |
 | `--region X` | auto, us or eu (default auto) |
 | `--large` | high-difficulty port for big rigs and rentals |

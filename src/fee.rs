@@ -152,6 +152,9 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         Algo::MercaHash => ("mca", MCA),
         // no developer wallet for Havenite yet: no fee on other Yespower pools
         Algo::Yespower => ("havn-yespower", ""),
+        // no developer wallet for Epic Cash yet: no fee on other Epic pools
+        Algo::EpicRandomX => ("epic", ""),
+        Algo::EpicProgPow => ("epic-progpow", ""),
     };
     if w.is_empty() {
         return None;

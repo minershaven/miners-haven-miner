@@ -1,5 +1,7 @@
 //! Monero-style stratum client (login / job / submit / keepalived) as used by Miningcore's
 //! cryptonote pools and most other RandomX pools. One JSON object per line, over plain TCP or TLS.
+//! The same client speaks Epic Cash's (Grin-style) stratum: login -> "ok", jobs pushed as
+//! method "job", submit {"height","job_id","nonce","pow"}, keepalive.
 //!
 //! Pool addresses: `host:port`, `stratum+tcp://host:port`, or `stratum+ssl://host:port` (also
 //! `ssl://`, `tls://`, `stratum+tls://`) for encrypted connections.
@@ -26,6 +28,7 @@ pub struct Client {
     inner: Arc<Mutex<Option<Conn>>>,
     next_id: Arc<AtomicU64>,
     stopped: Arc<AtomicBool>,
+    epic: bool,
 }
 
 struct Conn {
@@ -134,9 +137,19 @@ pub(crate) fn open(pool: &PoolAddr) -> Result<Box<dyn Duplex>, String> {
     Ok(Box::new(rustls::StreamOwned::new(conn, tcp)))
 }
 
+/// A message's id as a number; some pools (Epic's) echo it back as a string.
+fn id_of(v: &Value) -> Option<u64> {
+    v.get("id").and_then(|i| i.as_u64().or_else(|| i.as_str().and_then(|s| s.parse().ok())))
+}
+
 impl Client {
     pub fn new() -> Client {
-        Client { inner: Arc::new(Mutex::new(None)), next_id: Arc::new(AtomicU64::new(10)), stopped: Arc::new(AtomicBool::new(false)) }
+        Client { inner: Arc::new(Mutex::new(None)), next_id: Arc::new(AtomicU64::new(10)), stopped: Arc::new(AtomicBool::new(false)), epic: false }
+    }
+
+    /// A client for Epic Cash pools.
+    pub fn new_epic() -> Client {
+        Client { epic: true, ..Client::new() }
     }
 
     /// Connect, log in and read messages forever, reconnecting (with failover across `pools`) on errors.
@@ -176,8 +189,12 @@ impl Client {
         let mut stream = open(&pool)?;
         let (out_tx, out_rx): (Sender<String>, Receiver<String>) = mpsc::channel();
 
-        let req = json!({"id": 1, "jsonrpc": "2.0", "method": "login",
-            "params": {"login": login, "pass": pass, "agent": AGENT, "algo": algos}});
+        let req = if self.epic {
+            json!({"id": 1, "jsonrpc": "2.0", "method": "login", "params": {"login": login, "pass": pass, "agent": AGENT}})
+        } else {
+            json!({"id": 1, "jsonrpc": "2.0", "method": "login",
+                "params": {"login": login, "pass": pass, "agent": AGENT, "algo": algos}})
+        };
         stream.write_all(format!("{req}\n").as_bytes()).map_err(|e| e.to_string())?;
         stream.flush().ok();
 
@@ -200,7 +217,11 @@ impl Client {
             }
             if logged_in && last_ka.elapsed() >= Duration::from_secs(60) {
                 last_ka = Instant::now();
-                let ka = json!({"id": 2, "jsonrpc": "2.0", "method": "keepalived", "params": {"id": self.session_id()}});
+                let ka = if self.epic {
+                    json!({"id": 2, "jsonrpc": "2.0", "method": "keepalive", "params": null})
+                } else {
+                    json!({"id": 2, "jsonrpc": "2.0", "method": "keepalived", "params": {"id": self.session_id()}})
+                };
                 stream.write_all(format!("{ka}\n").as_bytes()).map_err(|e| e.to_string())?;
                 stream.flush().ok();
             }
@@ -231,14 +252,17 @@ impl Client {
                 let line: Vec<u8> = buf.drain(..=pos).collect();
                 let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
                 if !logged_in {
-                    if v.get("id").and_then(|i| i.as_u64()) != Some(1) {
+                    if id_of(&v) != Some(1) {
                         continue;
                     }
                     if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
                         return Err(format!("login refused: {}", err.get("message").and_then(|m| m.as_str()).unwrap_or("?")));
                     }
                     let result = v.get("result").ok_or("login reply without result")?;
-                    let session = result.get("id").and_then(|x| x.as_str()).ok_or("login reply without id")?.to_string();
+                    // Epic pools answer "ok" and have no session id
+                    let session = if self.epic { String::new() } else {
+                        result.get("id").and_then(|x| x.as_str()).ok_or("login reply without id")?.to_string()
+                    };
                     if self.stopped.load(Ordering::SeqCst) {
                         return Ok(());
                     }
@@ -249,11 +273,21 @@ impl Client {
                     if let Some(j) = result.get("job") {
                         self.push_job(j, events);
                     }
+                    if self.epic {
+                        // the pool pushes a job after login; ask anyway in case it doesn't
+                        let req = json!({"id": 3, "jsonrpc": "2.0", "method": "getjobtemplate", "params": null});
+                        stream.write_all(format!("{req}\n").as_bytes()).map_err(|e| e.to_string())?;
+                        stream.flush().ok();
+                    }
                 } else if v.get("method").and_then(|m| m.as_str()) == Some("job") {
                     if let Some(p) = v.get("params") {
                         self.push_job(p, events);
                     }
-                } else if v.get("id").map(|i| i.as_u64().unwrap_or(0) >= 10).unwrap_or(false) {
+                } else if self.epic && id_of(&v) == Some(3) {
+                    if let Some(j) = v.get("result").filter(|r| r.get("pre_pow").is_some()) {
+                        self.push_job(j, events);
+                    }
+                } else if id_of(&v).map(|i| i >= 10).unwrap_or(false) {
                     // reply to a submit
                     match v.get("error").filter(|e| !e.is_null()) {
                         None => { let _ = events.send(Event::Accepted); }
@@ -287,7 +321,9 @@ impl Client {
     /// Send a share. `params` holds the coin-specific fields; the session id is added here.
     pub fn submit(&self, mut params: Value) -> bool {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        params["id"] = Value::String(self.session_id());
+        if !self.epic {
+            params["id"] = Value::String(self.session_id());
+        }
         self.send(json!({"id": id, "jsonrpc": "2.0", "method": "submit", "params": params}))
     }
 }

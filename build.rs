@@ -11,6 +11,7 @@ fn main() {
         .warnings(false)
         .compile("mhsph");
     build_randomnorth();
+    build_randomx_epic();
     build_verushash();
     build_bc3hash();
     build_excceq();
@@ -58,19 +59,37 @@ END
 }
 
 /// RandomNorth (TrueNorth, NORTH): RandomX v2 with TrueNorth's own Argon2 salt, built from the copy of
-/// TrueNorth's RandomX in native/randomnorth (BSD-3). It is a second build of RandomX next to the one
-/// randomx-rs links for QRL, so every symbol it defines gets an `rn_` prefix. Its COMDAT groups are
-/// removed as well: objcopy renames symbols but not group signatures, and a group with the same name
-/// as one in randomx-rs would make the linker keep only one copy and leave the other's calls dangling.
-/// Without groups the inline functions stay weak, so duplicates inside this library still link.
+/// TrueNorth's RandomX in native/randomnorth (BSD-3), with every symbol prefixed `rn_`.
 fn build_randomnorth() {
-    println!("cargo:rerun-if-changed=native/randomnorth");
+    build_rx_variant("native/randomnorth", "randomnorth", "rn_", None);
+}
+
+/// Preprocessor renames for Epic's RandomX: its namespace, its C++ types with C names, and the
+/// helper functions it defines outside the namespace.
+const EPIC_RENAMES: &str = "-Drandomx=randomx_epic -Drandomx_vm=randomx_epic_vm -Drandomx_cache=randomx_epic_cache -Drandomx_dataset=randomx_epic_dataset -DfillAes1Rx4=epic_fillAes1Rx4 -DfillAes4Rx4=epic_fillAes4Rx4 -DhashAes1Rx4=epic_hashAes1Rx4 -DhashAndFillAes1Rx4=epic_hashAndFillAes1Rx4 -Dsoft_aesdec=epic_soft_aesdec -Dsoft_aesenc=epic_soft_aesenc -DloadDoublePortable=epic_loadDoublePortable -Dmulh=epic_mulh -Dsmulh=epic_smulh -Drotl=epic_rotl -Drotr=epic_rotr -Dcpuid=epic_cpuid";
+
+/// Epic Cash's RandomX: RandomX with Epic's own instruction frequencies, built from the copy of
+/// EpicCash/randomx in native/randomx-epic (BSD-3), with every symbol prefixed `erx_`. Its C++
+/// namespace is renamed as well: on Windows the linker matches inline code and vtables by section
+/// name, and Epic's classes have the same names as the standard RandomX's but a different layout.
+fn build_randomx_epic() {
+    build_rx_variant("native/randomx-epic", "randomxepic", "erx_", Some(EPIC_RENAMES));
+}
+
+/// A second (third, ...) build of RandomX next to the one randomx-rs links for QRL, so every symbol
+/// it defines gets `prefix`. Its COMDAT groups are removed as well: objcopy renames symbols but not
+/// group signatures, and a group with the same name as one in randomx-rs would make the linker keep
+/// only one copy and leave the other's calls dangling. Without groups the inline functions stay weak,
+/// so duplicates inside this library still link.
+fn build_rx_variant(dir: &str, lib: &str, prefix: &str, cxxflag: Option<&str>) {
+    println!("cargo:rerun-if-changed={dir}");
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
-    let dst = cmake::Config::new("native/randomnorth")
-        .define("ARCH", "default")
-        .define("BUILD_SHARED_LIBS", "OFF")
-        .build_target("randomx")
-        .build();
+    let mut cfg = cmake::Config::new(dir);
+    cfg.define("ARCH", "default").define("BUILD_SHARED_LIBS", "OFF").build_target("randomx");
+    if let Some(f) = cxxflag {
+        cfg.cxxflag(f);
+    }
+    let dst = cfg.build();
     let built = dst.join("build").join("librandomx.a");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let tool = |name: &str| if windows { format!("x86_64-w64-mingw32-{name}") } else { name.to_string() };
@@ -85,16 +104,29 @@ fn build_randomnorth() {
         if name.ends_with(':') || kind.len() != 1 || !seen.insert(name.to_string()) {
             continue;
         }
-        map.push_str(&format!("{name} rn_{name}\n"));
+        // with a renamed C++ namespace (Windows), the standard library's own symbols that the library
+        // carries (std::bad_alloc's type info and the like) keep their names so they resolve to libstdc++
+        // and C++ names (mangled `_Z...`) are left alone on Windows: the preprocessor already made them
+        // unique, and there the linker merges inline code by section name, which objcopy doesn't change
+        if windows && cxxflag.is_some() && (is_std_symbol(name) || name.starts_with("_Z") || name.starts_with(".refptr._Z")) {
+            continue;
+        }
+        map.push_str(&format!("{name} {prefix}{name}\n"));
     }
-    let map_path = out.join("randomnorth.syms");
+    let map_path = out.join(format!("{lib}.syms"));
     std::fs::write(&map_path, map).unwrap();
-    let renamed = out.join("librandomnorth.a");
+    let renamed = out.join(format!("lib{lib}.a"));
     let ok = std::process::Command::new(tool("objcopy")).arg(format!("--redefine-syms={}", map_path.display())).args(["--remove-section=.group"]).arg(&built).arg(&renamed)
         .status().map(|s| s.success()).unwrap_or(false);
-    assert!(ok, "objcopy failed renaming the RandomNorth symbols");
+    assert!(ok, "objcopy failed renaming the symbols of {dir}");
     println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=randomnorth");
+    println!("cargo:rustc-link-lib=static={lib}");
+}
+
+/// A C++ standard library symbol (std::...), possibly behind MinGW's `.refptr.` indirection.
+fn is_std_symbol(name: &str) -> bool {
+    let n = name.strip_prefix(".refptr.").unwrap_or(name);
+    ["_ZTISt", "_ZTVSt", "_ZTSSt", "_ZNSt", "_ZNKSt", "_ZSt", "_ZdlPv", "_ZdaPv", "_Znwy", "_Znay", "__cxa", "__gxx"].iter().any(|p| n.starts_with(p))
 }
 
 /// VerusHash 2.2 (Verus, VRSC) from the Verus developers' code in native/verushash (MIT). The AES-NI /

@@ -34,7 +34,7 @@ const INPUT: Color32 = Color32::from_rgb(0x05, 0x09, 0x16);
 const PLACEHOLDER: Color32 = Color32::from_rgb(0x4a, 0x58, 0x78);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
-const ALGOS: [(&str, engine::Algo, &str); 18] = [
+const ALGOS: [(&str, engine::Algo, &str); 20] = [
     ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (Monero, QRL)"),
     ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (Ravencoin, Neoxa)"),
     ("firopow", engine::Algo::FiroPow, "FiroPoW  -  GPU  (Firo)"),
@@ -53,6 +53,8 @@ const ALGOS: [(&str, engine::Algo, &str); 18] = [
     ("etchash", engine::Algo::Etchash, "Etchash  -  GPU  (Ethereum Classic)"),
     ("mercahash", engine::Algo::MercaHash, "MercaHash V2  -  GPU + CPU  (Mercatura)"),
     ("yespower", engine::Algo::Yespower, "Yespower  -  CPU  (Havenite)"),
+    ("epic-randomx", engine::Algo::EpicRandomX, "RandomX  -  CPU  (Epic Cash)"),
+    ("epic-progpow", engine::Algo::EpicProgPow, "ProgPoW  -  GPU  (Epic Cash)"),
 ];
 
 /// Outfit Medium: labels, buttons, emphasis.
@@ -231,7 +233,7 @@ struct App {
 }
 
 /// Coin icons, 64x64 RGBA, from the website's img/coins.
-const COIN_ICONS: [(&str, &[u8]); 19] = [
+const COIN_ICONS: [(&str, &[u8]); 20] = [
     ("qrl", include_bytes!("../assets/coins/qrl.rgba")), ("qtc", include_bytes!("../assets/coins/qtc.rgba")),
     ("abrs", include_bytes!("../assets/coins/abrs.rgba")), ("fpow", include_bytes!("../assets/coins/fpow.rgba")),
     ("firo", include_bytes!("../assets/coins/firo.rgba")), ("evr", include_bytes!("../assets/coins/evr.rgba")),
@@ -241,12 +243,12 @@ const COIN_ICONS: [(&str, &[u8]); 19] = [
     ("vrsc", include_bytes!("../assets/coins/vrsc.rgba")), ("bc3", include_bytes!("../assets/coins/bc3.rgba")),
     ("excc", include_bytes!("../assets/coins/excc.rgba")), ("etc", include_bytes!("../assets/coins/etc.rgba")),
     ("mca", include_bytes!("../assets/coins/mca.rgba")), ("havn", include_bytes!("../assets/coins/havn.rgba")),
-    ("slnt", include_bytes!("../assets/coins/slnt.rgba")),
+    ("slnt", include_bytes!("../assets/coins/slnt.rgba")), ("epic", include_bytes!("../assets/coins/epic.rgba")),
 ];
 
 /// The icon for a coin id (both DigiByte algorithms share one).
 fn icon_key(id: &str) -> &str {
-    if id.starts_with("dgb") { "dgb" } else if id.starts_with("havn") { "havn" } else { id }
+    if id.starts_with("dgb") { "dgb" } else if id.starts_with("havn") { "havn" } else if id.starts_with("epic") { "epic" } else { id }
 }
 
 impl App {
@@ -348,8 +350,8 @@ impl App {
                 self.error = Some(w);
                 return;
             }
-            let worker = self.s.worker.trim().replace(['.', ' '], "-");
-            let login = if worker.is_empty() { wallet } else { format!("{wallet}.{worker}") };
+            let worker = self.s.worker.trim().replace(['.', ' ', '#'], "-");
+            let login = engine::worker_login(algo, &wallet, &worker);
             let pings = self.pings.lock().unwrap().clone().filter(|p| p.0 == self.s.coin).map(|p| (p.1, p.2));
             let pools = engine::pool_list(&self.s.coin, self.s.solo, self.s.large, engine::Region::parse(&self.s.region), pings);
             (pools, login, "x".into())
@@ -439,6 +441,8 @@ fn wallet_warning(coin: &str, w: &str) -> Option<String> {
     match coin {
         "qrl" if !w.starts_with('Q') => Some("That doesn't look like a QRL address (they start with Q).".into()),
         "havn" | "havn-yespower" if !w.starts_with('H') => Some("That doesn't look like a Havenite address (they start with H).".into()),
+        "epic" | "epic-progpow" if !(w.starts_with("es") && w.split('@').next().map(|k| k.len()) == Some(52)) =>
+            Some("That doesn't look like an Epic Cash Epicbox address (52 characters starting with es, optionally followed by @domain).".into()),
         "slnt" if !(w.len() == 34 && w.starts_with('S')) => Some("That doesn't look like a SealNet address (they start with S).".into()),
         "mca" if !w.starts_with("mca1") => Some("That doesn't look like a Mercatura address (they start with mca1).".into()),
         "north" if !w.starts_with("north1") => Some("That doesn't look like a TrueNorth address (they start with north1).".into()),
@@ -919,7 +923,7 @@ impl App {
         ui.add_space(10.0);
         ui.checkbox(&mut self.s.start_on_open, "Start mining when the app opens");
         let large = !self.s.other();
-        let light = matches!(algo, engine::Algo::RandomX | engine::Algo::RandomNorth);
+        let light = matches!(algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::EpicRandomX);
         if large || light {
             egui::CollapsingHeader::new(RichText::new("Advanced").color(SOFT))
                 .default_open(self.s.large || self.s.light)

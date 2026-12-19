@@ -1,4 +1,4 @@
-//! Miners Haven Miner: CPU and GPU mining for theminershaven.org (RandomX, QPoW, ProgPoW family).
+//! Miners Haven Miner: CPU and GPU mining for theminershaven.org (RandomX, QPoW, ProgPoW family, Epic Cash).
 
 pub mod autolykos;
 pub mod blake2bminer;
@@ -6,6 +6,8 @@ pub mod cputemp;
 pub mod cuda;
 pub mod dgbminer;
 pub mod engine;
+pub mod epicminer;
+pub mod erx;
 pub mod ergominer;
 pub mod fee;
 pub mod gpu;

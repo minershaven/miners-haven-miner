@@ -1,5 +1,5 @@
 //! Pool connection for the GPU coins: KawPoW-style stratum (NEOX, ABRS, FIRO), EthProxy (ZANO) and
-//! NiceHash's EthereumStratum/1.0.0 (ETC).
+//! NiceHash's EthereumStratum/1.0.0 (ETC) and Epic Cash's own stratum.
 
 use crate::stratum::{open, parse_pool, Event, AGENT};
 use serde_json::{json, Value};
@@ -18,6 +18,9 @@ pub enum Proto {
     /// EthereumStratum/1.0.0 (NiceHash): extranonce from mining.subscribe, mining.set_difficulty,
     /// mining.notify [job, seed, header, clean], mining.submit [worker, job, nonce without the extranonce]
     EthStratum,
+    /// Epic Cash (Grin-style): login -> "ok", method "job" {job_id, height, pre_pow, difficulty, epochs},
+    /// submit {"height", "job_id", "nonce", "pow": {"ProgPow": [mix bytes]}}, keepalive
+    Epic,
 }
 
 /// Share target for an EthereumStratum difficulty: 2^256 / (difficulty * 2^32), big-endian.
@@ -77,6 +80,9 @@ pub struct PoolClient {
     next_id: Arc<AtomicU64>,
     worker: Arc<Mutex<String>>,
     proto: Proto,
+    /// Epic: the jobs announced on the current connection (job ids are per connection) and the
+    /// newest height, so shares for an old connection or an old block are not sent at all
+    epic_jobs: Arc<Mutex<(Vec<String>, u64)>>,
 }
 
 fn hex32(s: &str) -> Option<[u8; 32]> {
@@ -95,6 +101,19 @@ fn num(v: &Value) -> u64 {
     }
 }
 
+/// An Epic Cash job as a GPU job: the header the ProgPoW hash takes is Keccak-256 of `pre_pow`
+/// (the header without its nonce), the DAG epoch follows the height (ethash's 30000 blocks) and the
+/// share target is (2^256 - 1) / difficulty.
+pub fn epic_job(v: &Value) -> Option<GpuJob> {
+    use sha3::{Digest, Keccak256};
+    let j = crate::epicminer::EpicJob::parse(v, "progpow").ok()?;
+    let header: [u8; 32] = Keccak256::digest(&j.pre_pow).into();
+    let mut target = [0u8; 32];
+    j.target().to_big_endian(&mut target);
+    Some(GpuJob { id: j.id.to_string(), header, seed: super::progpow::seed_hash(j.height / super::progpow::PROGPOW_EPIC.epoch_length),
+        height: j.height, target, nonce_prefix: vec![] })
+}
+
 impl PoolClient {
     pub fn new(proto: Proto) -> PoolClient {
         PoolClient {
@@ -103,6 +122,21 @@ impl PoolClient {
             next_id: Arc::new(AtomicU64::new(100)),
             worker: Arc::new(Mutex::new(String::new())),
             proto,
+            epic_jobs: Arc::new(Mutex::new((Vec::new(), 0))),
+        }
+    }
+
+    /// Remember an Epic job of this connection (the last 32).
+    fn epic_seen(&self, job: &GpuJob) {
+        let mut k = self.epic_jobs.lock().unwrap();
+        if job.height > k.1 {
+            k.1 = job.height;
+        }
+        if !k.0.contains(&job.id) {
+            k.0.push(job.id.clone());
+            if k.0.len() > 32 {
+                k.0.remove(0);
+            }
         }
     }
 
@@ -154,6 +188,16 @@ impl PoolClient {
                 self.send(json!({"id": id, "method": "mining.submit", "params": [w, job.id, n, format!("0x{}", hex::encode(job.header)), m]}))
             }
             Proto::EthProxy => self.send(json!({"id": id, "jsonrpc": "2.0", "method": "eth_submitWork", "params": [n, job.id, m]})),
+            Proto::Epic => {
+                {
+                    let k = self.epic_jobs.lock().unwrap();
+                    if job.height < k.1 || !k.0.contains(&job.id) {
+                        return false; // the pool would only answer "too late" or "job not found"
+                    }
+                }
+                self.send(json!({"id": id, "jsonrpc": "2.0", "method": "submit",
+                    "params": {"height": job.height, "job_id": job.id.parse::<u64>().unwrap_or(0), "nonce": nonce, "pow": {"ProgPow": mix.to_vec()}}}))
+            }
             Proto::EthStratum => {
                 // the pool already knows the extranonce: send only the rest of the nonce
                 let w = self.worker.lock().unwrap().clone();
@@ -186,6 +230,10 @@ impl PoolClient {
                 write(&mut stream, &json!({"id": 1, "method": "mining.subscribe", "params": [AGENT, "EthereumStratum/1.0.0"]}).to_string())?;
                 write(&mut stream, &json!({"id": 2, "method": "mining.authorize", "params": [login, pass]}).to_string())?;
             }
+            Proto::Epic => {
+                *self.epic_jobs.lock().unwrap() = (Vec::new(), 0);
+                write(&mut stream, &json!({"id": 1, "jsonrpc": "2.0", "method": "login", "params": {"login": login, "pass": pass, "agent": AGENT}}).to_string())?;
+            }
         }
         *self.out.lock().unwrap() = Some(out_tx);
 
@@ -208,6 +256,11 @@ impl PoolClient {
             if self.proto == Proto::EthProxy && connected && last_poll.elapsed() > Duration::from_secs(20) {
                 last_poll = Instant::now();
                 write(&mut stream, &json!({"id": 3, "jsonrpc": "2.0", "method": "eth_getWork", "params": []}).to_string())?;
+            }
+            // Epic pools close idle connections: keepalive once a minute
+            if self.proto == Proto::Epic && connected && last_poll.elapsed() > Duration::from_secs(60) {
+                last_poll = Instant::now();
+                write(&mut stream, &json!({"id": 4, "jsonrpc": "2.0", "method": "keepalive", "params": null}).to_string())?;
             }
             if last_rx.elapsed() > Duration::from_secs(300) {
                 return Err("no data from the pool for 5 minutes".into());
@@ -342,6 +395,27 @@ impl PoolClient {
                         connected = true;
                         let tls = if pool.tls { " (TLS)" } else { "" };
                         let _ = tx.send(PoolMsg::Ev(Event::Connected(format!("{pool_s}{tls}"))));
+                    }
+                    (Proto::Epic, _) if id == 1 => {
+                        if let Some(e) = err {
+                            return Err(format!("login refused: {e}"));
+                        }
+                        connected = true;
+                        let tls = if pool.tls { " (TLS)" } else { "" };
+                        let _ = tx.send(PoolMsg::Ev(Event::Connected(format!("{pool_s}{tls}"))));
+                        write(&mut stream, &json!({"id": 3, "jsonrpc": "2.0", "method": "getjobtemplate", "params": null}).to_string())?;
+                    }
+                    (Proto::Epic, "job") => {
+                        if let Some(job) = epic_job(&v["params"]) {
+                            self.epic_seen(&job);
+                            let _ = tx.send(PoolMsg::Job(job));
+                        }
+                    }
+                    (Proto::Epic, _) if id == 3 => {
+                        if let Some(job) = epic_job(&v["result"]) {
+                            self.epic_seen(&job);
+                            let _ = tx.send(PoolMsg::Job(job));
+                        }
                     }
                     (_, _) if id >= 100 => {
                         // reply to a share

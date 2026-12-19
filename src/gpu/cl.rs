@@ -247,7 +247,7 @@ impl Gpu {
 
 #[cfg(test)]
 mod tests {
-    use super::super::progpow::{self, Light, FIROPOW, KAWPOW, PROGPOWZ};
+    use super::super::progpow::{self, Light, FIROPOW, KAWPOW, PROGPOWZ, PROGPOW_EPIC};
     use super::*;
 
     /// Runs on any OpenCL device (e.g. POCL on the CPU): a small DAG, every hash checked against the CPU.
@@ -300,5 +300,7 @@ mod tests {
     fn gpu_firopow() { compare(FIROPOW, 1_100_000); }
     #[test]
     fn gpu_progpowz() { compare(PROGPOWZ, 3_000_000); }
+    #[test]
+    fn gpu_progpow_epic() { compare(PROGPOW_EPIC, 3_848_476); }
 }
 
