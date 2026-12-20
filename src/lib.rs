@@ -29,6 +29,7 @@ pub mod switcher;
 pub mod bc3;
 pub mod bc3miner;
 pub mod exccminer;
+pub mod btczminer;
 pub mod verus;
 pub mod verusminer;
 pub mod yespower;

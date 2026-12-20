@@ -56,8 +56,13 @@ __global__ void bb_digitH(equi *eq, u32 *out, u32 *counts) {
 #endif
     uchar hash[HASHOUT];
 
+    // 140-byte (Zcash-style) headers leave 12 bytes in the BLAKE2b buffer, 180-byte (EXCC) ones 52
+    const bool short_header = eq->blake_ctx.buflen == 12;
     for (u32 block = id; block < NBLOCKS; block += eq->nthreads) {
-        blake2b_gpu_hash_pre(&pre, block, hash);
+        if (short_header)
+            blake2b_gpu_hash_buf12(&eq->blake_ctx, block, hash);
+        else
+            blake2b_gpu_hash_pre(&pre, block, hash);
         u32 buckets[HASHESPERBLAKE];
         u32 slots[HASHESPERBLAKE];
 #pragma unroll

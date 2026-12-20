@@ -34,7 +34,7 @@ const INPUT: Color32 = Color32::from_rgb(0x05, 0x09, 0x16);
 const PLACEHOLDER: Color32 = Color32::from_rgb(0x4a, 0x58, 0x78);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
-const ALGOS: [(&str, engine::Algo, &str); 20] = [
+const ALGOS: [(&str, engine::Algo, &str); 22] = [
     ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (Monero, QRL)"),
     ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (Ravencoin, Neoxa)"),
     ("firopow", engine::Algo::FiroPow, "FiroPoW  -  GPU  (Firo)"),
@@ -55,6 +55,8 @@ const ALGOS: [(&str, engine::Algo, &str); 20] = [
     ("yespower", engine::Algo::Yespower, "Yespower  -  CPU  (Havenite)"),
     ("epic-randomx", engine::Algo::EpicRandomX, "RandomX  -  CPU  (Epic Cash)"),
     ("epic-progpow", engine::Algo::EpicProgPow, "ProgPoW  -  GPU  (Epic Cash)"),
+    ("zhash", engine::Algo::Zhash, "Equihash 144,5 Zhash  -  NVIDIA GPU  (BitcoinZ)"),
+    ("veil-progpow", engine::Algo::VeilProgPow, "ProgPoW  -  GPU  (Veil)"),
 ];
 
 /// Outfit Medium: labels, buttons, emphasis.
@@ -233,7 +235,7 @@ struct App {
 }
 
 /// Coin icons, 64x64 RGBA, from the website's img/coins.
-const COIN_ICONS: [(&str, &[u8]); 20] = [
+const COIN_ICONS: [(&str, &[u8]); 22] = [
     ("qrl", include_bytes!("../assets/coins/qrl.rgba")), ("qtc", include_bytes!("../assets/coins/qtc.rgba")),
     ("abrs", include_bytes!("../assets/coins/abrs.rgba")), ("fpow", include_bytes!("../assets/coins/fpow.rgba")),
     ("firo", include_bytes!("../assets/coins/firo.rgba")), ("evr", include_bytes!("../assets/coins/evr.rgba")),
@@ -244,6 +246,7 @@ const COIN_ICONS: [(&str, &[u8]); 20] = [
     ("excc", include_bytes!("../assets/coins/excc.rgba")), ("etc", include_bytes!("../assets/coins/etc.rgba")),
     ("mca", include_bytes!("../assets/coins/mca.rgba")), ("havn", include_bytes!("../assets/coins/havn.rgba")),
     ("slnt", include_bytes!("../assets/coins/slnt.rgba")), ("epic", include_bytes!("../assets/coins/epic.rgba")),
+    ("btcz", include_bytes!("../assets/coins/btcz.rgba")), ("veil", include_bytes!("../assets/coins/veil.rgba")),
 ];
 
 /// The icon for a coin id (both DigiByte algorithms share one).

@@ -207,7 +207,7 @@ pub fn search_source(v: &Variant, prog_seed: u64) -> String {
             "seed_lo = st[0]; seed_hi = st[1];",
             "for (int i = 0; i < 8; i++) st[i] = seed8[i]; for (int i = 0; i < 8; i++) st[8 + i] = digest[i]; for (int i = 16; i < 25; i++) st[i] = KAWPOW_PAD[i - 16];",
         ),
-        Kind::Firo => (
+        Kind::Firo | Kind::Veil => (
             "for (int i = 10; i < 25; i++) st[i] = 0; st[10] = 1u; st[18] = 0x80008081u;",
             "seed_lo = st[0]; seed_hi = st[1];",
             "for (int i = 0; i < 8; i++) st[i] = seed8[i]; for (int i = 0; i < 8; i++) st[8 + i] = digest[i]; for (int i = 16; i < 25; i++) st[i] = 0; st[17] = 1u; st[24] = 0x80008081u;",

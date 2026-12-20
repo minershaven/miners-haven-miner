@@ -155,6 +155,9 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         // no developer wallet for Epic Cash yet: no fee on other Epic pools
         Algo::EpicRandomX => ("epic", ""),
         Algo::EpicProgPow => ("epic-progpow", ""),
+        // no developer wallets for BitcoinZ and Veil yet: no fee on other pools for them
+        Algo::Zhash => ("btcz", ""),
+        Algo::VeilProgPow => ("veil", ""),
     };
     if w.is_empty() {
         return None;

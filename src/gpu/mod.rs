@@ -35,6 +35,7 @@ pub fn variant(algo: Algo) -> Variant {
         Algo::EvrProgPow => progpow::EVRPROGPOW,
         Algo::ProgPowZ => progpow::PROGPOWZ,
         Algo::EpicProgPow => progpow::PROGPOW_EPIC,
+        Algo::VeilProgPow => progpow::PROGPOW_VEIL,
         Algo::Etchash => progpow::ETCHASH,
         _ => progpow::KAWPOW,
     }
@@ -339,6 +340,7 @@ pub fn bench(algo: Algo, gpus: &[usize], secs: u64, log: Log) -> f64 {
         Algo::EvrProgPow => 178,
         Algo::ProgPowZ => 100,
         Algo::EpicProgPow => 128,
+        Algo::VeilProgPow => 40,
         _ => 180,
     };
     let infos: Vec<GpuInfo> = list_gpus().into_iter().filter(|g| gpus.is_empty() || gpus.contains(&g.index)).collect();

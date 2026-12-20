@@ -166,7 +166,7 @@ impl Device {
             Device::Gpu { index, .. } => match algo {
                 Algo::Pearl => pearl_cards.contains(index),
                 // EXCC is not part of profit switching (its speed is in solutions, not hashes)
-                Algo::Equihash1445 => false,
+                Algo::Equihash1445 | Algo::Zhash => false,
                 a => a.gpu() || a == Algo::QPow || a == Algo::Bc3Hash || a == Algo::MercaHash,
             },
         }
@@ -233,7 +233,7 @@ fn run_bench(dev: &Device, algo: Algo, light: bool, log: &Log) -> f64 {
         (Device::Gpu { index, .. }, Algo::Autolykos) => crate::ergominer::bench(&[*index], secs, quiet),
         (Device::Gpu { index, .. }, Algo::Blake2b) => crate::blake2bminer::bench(&[*index], secs, quiet),
         (Device::Gpu { index, .. }, Algo::Pearl) => crate::pearlminer::bench_gpu(*index, secs, log).unwrap_or(0.0),
-        (Device::Gpu { index, .. }, a @ (Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash | Algo::EpicProgPow)) => crate::gpu::bench(a, &[*index], secs, quiet),
+        (Device::Gpu { index, .. }, a @ (Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash | Algo::EpicProgPow | Algo::VeilProgPow)) => crate::gpu::bench(a, &[*index], secs, quiet),
         _ => 0.0,
     }
 }

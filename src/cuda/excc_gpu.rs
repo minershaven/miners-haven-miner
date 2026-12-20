@@ -16,7 +16,12 @@ unsafe extern "C" {
     fn mh_excc_setstate(state: *mut u8, header: *const u8, nonce: u32);
     fn mh_excc_compress(sol: *const u32, out: *mut u8) -> i32;
     fn mh_excc_verify(header: *const u8, sol: *const u32) -> i32;
+    fn mh_eq1445_setstate_p(state: *mut u8, person8: *const u8, data: *const u8, len: u32);
+    fn mh_eq1445_verify_p(person8: *const u8, data: *const u8, len: u32, sol: *const u32) -> i32;
 }
+
+/// A Zcash-style header (version, previous hash, merkle root, reserved, time, bits, 32-byte nonce)
+pub const ZHEADER_LEN: usize = 140;
 
 /// bytes of the 144-bit header part before the nonce's extra data and the solution
 pub const HEADER_LEN: usize = 180;
@@ -151,6 +156,52 @@ impl ExccCuda {
     fn solve_indices(&mut self, header: &[u8; HEADER_LEN], nonce: u32) -> Result<Vec<[u32; PROOF]>, String> {
         let mut eq = [0u8; EQUI_LEN];
         unsafe { mh_excc_setstate(eq.as_mut_ptr(), header.as_ptr(), nonce) };
+        self.solve_eq(eq)
+    }
+
+    /// Solve a Zcash-style coin's 140-byte header (nonce included) with its BLAKE2b
+    /// personalization (8 bytes, e.g. b"BitcoinZ"): packed solutions that pass the CPU check.
+    pub fn solve_zcash(&mut self, person: &[u8; 8], header: &[u8; ZHEADER_LEN]) -> Result<Vec<Solution>, String> {
+        let mut eq = [0u8; EQUI_LEN];
+        unsafe { mh_eq1445_setstate_p(eq.as_mut_ptr(), person.as_ptr(), header.as_ptr(), ZHEADER_LEN as u32) };
+        let mut out = Vec::new();
+        for s in self.solve_eq(eq)? {
+            let mut packed = [0u8; SOLUTION_LEN];
+            if unsafe { mh_excc_compress(s.as_ptr(), packed.as_mut_ptr()) } == 1
+                && unsafe { mh_eq1445_verify_p(person.as_ptr(), header.as_ptr(), ZHEADER_LEN as u32, s.as_ptr()) } == 0
+            {
+                out.push(packed);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Solve `nonces` Zcash-style headers and check every solution on the CPU: (found, failed).
+    pub fn check_zcash(&mut self, person: &[u8; 8], nonces: u32) -> Result<(u32, u32), String> {
+        let mut header = [0u8; ZHEADER_LEN];
+        for (i, b) in header.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(5).wrapping_add(1);
+        }
+        let (mut found, mut bad) = (0, 0);
+        for nonce in 0..nonces {
+            header[108..112].copy_from_slice(&nonce.to_le_bytes());
+            let mut eq = [0u8; EQUI_LEN];
+            unsafe { mh_eq1445_setstate_p(eq.as_mut_ptr(), person.as_ptr(), header.as_ptr(), ZHEADER_LEN as u32) };
+            for s in self.solve_eq(eq)? {
+                let mut packed = [0u8; SOLUTION_LEN];
+                if unsafe { mh_excc_compress(s.as_ptr(), packed.as_mut_ptr()) } != 1 {
+                    continue;
+                }
+                found += 1;
+                if unsafe { mh_eq1445_verify_p(person.as_ptr(), header.as_ptr(), ZHEADER_LEN as u32, s.as_ptr()) } != 0 {
+                    bad += 1;
+                }
+            }
+        }
+        Ok((found, bad))
+    }
+
+    fn solve_eq(&mut self, mut eq: [u8; EQUI_LEN]) -> Result<Vec<[u32; PROOF]>, String> {
         eq[EQUI_SOLS..EQUI_SOLS + 8].copy_from_slice(&self.sols.ptr.to_le_bytes());
         eq[EQUI_NSOLS..EQUI_NSOLS + 4].copy_from_slice(&0u32.to_le_bytes());
         eq[EQUI_NTHREADS..EQUI_NTHREADS + 4].copy_from_slice(&NTHREADS.to_le_bytes());
@@ -264,4 +315,9 @@ pub fn unpack(sol: &Solution) -> [u32; PROOF] {
 /// A packed solution checked against a header on the CPU.
 pub fn verify(header: &[u8; HEADER_LEN], sol: &Solution) -> bool {
     verify_indices(header, &unpack(sol))
+}
+
+/// A packed solution checked against a Zcash-style header on the CPU.
+pub fn verify_zcash(person: &[u8; 8], header: &[u8; ZHEADER_LEN], sol: &Solution) -> bool {
+    unsafe { mh_eq1445_verify_p(person.as_ptr(), header.as_ptr(), ZHEADER_LEN as u32, unpack(sol).as_ptr()) == 0 }
 }

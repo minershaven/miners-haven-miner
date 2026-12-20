@@ -49,6 +49,11 @@ pub enum Algo {
     EpicRandomX,
     /// Epic Cash (EPIC), graphics card side: ProgPoW 0.9.2 (Parity's version) over Epic's stratum
     EpicProgPow,
+    /// BitcoinZ (BTCZ): Equihash (144,5) with the "BitcoinZ" personalization ("Zhash") over
+    /// Zcash-style stratum, NVIDIA cards
+    Zhash,
+    /// Veil (VEIL): ProgPoW 0.9.4 with Veil's DAG (2 GB first epoch) and a 10-block period, graphics card
+    VeilProgPow,
 }
 
 impl Algo {
@@ -74,11 +79,13 @@ impl Algo {
             Algo::Yespower => "Yespower",
             Algo::EpicRandomX => "RandomX (Epic)",
             Algo::EpicProgPow => "ProgPoW (Epic)",
+            Algo::Zhash => "Equihash 144,5 (Zhash)",
+            Algo::VeilProgPow => "ProgPoW (Veil)",
         }
     }
     /// GPU only (no CPU mining)
     pub fn gpu(self) -> bool {
-        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::EpicProgPow | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Etchash)
+        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::EpicProgPow | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Etchash | Algo::Zhash | Algo::VeilProgPow)
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
@@ -127,6 +134,9 @@ pub const COINS: &[Coin] = &[
     // Epic Cash mines with two algorithms too: RandomX on processors, ProgPoW on graphics cards (EU server only)
     Coin { id: "epic", symbol: "EPIC", name: "Epic Cash (RandomX)", algo: Algo::EpicRandomX, port: 3791, us: false, mh: true },
     Coin { id: "epic-progpow", symbol: "EPIC", name: "Epic Cash (ProgPoW)", algo: Algo::EpicProgPow, port: 3811, us: false, mh: true },
+    Coin { id: "btcz", symbol: "BTCZ", name: "BitcoinZ", algo: Algo::Zhash, port: 3671, us: true, mh: true },
+    // Veil runs on the EU server only for now
+    Coin { id: "veil", symbol: "VEIL", name: "Veil", algo: Algo::VeilProgPow, port: 3851, us: false, mh: true },
 ];
 
 /// The login for `wallet` and a worker name. Epic Cash logins are Epicbox addresses that may carry
@@ -222,6 +232,8 @@ pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: 
     // Epic on a card: the normal GPU port starts at difficulty 200,000, a few dozen shares a second for
     // one card, and the pool closes connections that send faster than it can check shares
     let large = large || c.algo == Algo::EpicProgPow;
+    // BitcoinZ: the same Equihash 144,5 speed as EXCC, so the higher-difficulty port too
+    let large = large || c.algo == Algo::Zhash;
     let port = c.port + solo_off + if large { 1 } else { 0 } + gpu_port;
     let eu = format!("{HOST_EU}:{port}");
     let us = format!("{HOST_US}:{port}");
@@ -415,13 +427,13 @@ pub struct Engine {
 impl Engine {
     pub fn start(cfg: Config, log: Log) -> Engine {
         let stats = Arc::new(Stats::new());
-        SOLUTIONS.store(cfg.algo == Algo::Equihash1445, Ordering::Relaxed);
+        SOLUTIONS.store(matches!(cfg.algo, Algo::Equihash1445 | Algo::Zhash), Ordering::Relaxed);
         let route = crate::fee::Route::new(&cfg);
         log(&crate::fee::notice(&cfg));
         let backend = match cfg.algo {
             Algo::RandomX => crate::rxminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::QPow => crate::qtcminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash | Algo::EpicProgPow => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash | Algo::EpicProgPow | Algo::VeilProgPow => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Pearl => crate::pearlminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Skein | Algo::Qubit => crate::dgbminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Autolykos => crate::ergominer::start(&cfg, route.clone(), stats.clone(), log.clone()),
@@ -433,6 +445,7 @@ impl Engine {
             Algo::Yespower => crate::yespowerminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::EpicRandomX => crate::epicminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::Zhash => crate::btczminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
         let report = Arc::new(AtomicBool::new(false));

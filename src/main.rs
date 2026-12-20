@@ -172,6 +172,11 @@ fn main() {
                 let rate = mhminer::yespowerminer::bench(threads, secs, log);
                 println!(" benchmark Yespower (Havenite): {} with {threads} threads", hr(rate));
             }
+            engine::Algo::Zhash => {
+                engine::SOLUTIONS.store(true, std::sync::atomic::Ordering::Relaxed);
+                let rate = mhminer::btczminer::bench_gpu(&args.gpus, secs, log);
+                println!(" benchmark Equihash 144,5 (BitcoinZ): {rate:.1} Sol/s");
+            }
             engine::Algo::Equihash1445 => {
                 engine::SOLUTIONS.store(true, std::sync::atomic::Ordering::Relaxed);
                 let rate = mhminer::exccminer::bench_gpu(&args.gpus, secs, log);

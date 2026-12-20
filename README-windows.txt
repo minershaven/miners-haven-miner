@@ -1,5 +1,11 @@
-Miners Haven Miner 2.22  -  theminershaven.org
+Miners Haven Miner 2.25  -  theminershaven.org
 =============================================
+
+NEW IN 2.25
+  BitcoinZ (BTCZ, Equihash 144,5 "Zhash") on NVIDIA graphics cards: an RTX 5060 Ti does about
+  55 Sol/s. Needs 3 GB of graphics memory or more. Use a BitcoinZ wallet address (t1...).
+  Veil (VEIL, ProgPoW) on graphics cards: an RTX 5060 Ti does about 24 MH/s; the first DAG is
+  about 2.7 GB. The Veil pool runs on the EU server only for now.
 
 NEW IN 2.22
   A new look that matches theminershaven.org: the site's dark backdrop and glass panels, the
@@ -62,6 +68,8 @@ COINS
                               Wallet: your Epicbox address (es..., optionally @domain). EU server only.
   On your graphics card (GPU): BC3 (BitcoinIII, BC3Hash) - also runs on the processor
   On your NVIDIA graphics card: EXCC (ExchangeCoin, Equihash 144,5) - needs 3 GB of graphics memory or more
+  On your NVIDIA graphics card: BTCZ (BitcoinZ, Equihash 144,5 Zhash) - needs 3 GB of graphics memory or more
+  On your graphics card (GPU): VEIL (Veil, ProgPoW) - needs 4 GB of graphics memory or more; EU server only
   On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  SLNT (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
   On your graphics card (GPU): EVR (Evrmore, EvrProgPoW) - needs 6 GB of graphics memory or more
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more
@@ -118,7 +126,7 @@ COMMAND LINE (mhminer.exe)
   Options:
     --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
                   --exchange ticker:address
-    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
+    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, btcz, veil, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals

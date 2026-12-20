@@ -28,18 +28,20 @@ typedef unsigned char uchar;
 // the kernels read this structure straight from card memory: its layout must not change
 static_assert(sizeof(blake2b_state) == 196, "blake2b_state layout");
 
-static void setperson(blake2b_state *ctx) {
+static void setperson_p(blake2b_state *ctx, const char *person8) {
     blake2b_param P;
     memset(&P, 0, sizeof(blake2b_param));
     P.fanout = 1;
     P.depth = 1;
     P.digest_length = (512 / WN) * WN / 8;
-    memcpy(P.personal, "ZcashPoW", 8);
+    memcpy(P.personal, person8, 8);
     const u32 n = WN, k = WK; // little-endian hosts only (x86-64)
     memcpy(P.personal + 8, &n, 4);
     memcpy(P.personal + 12, &k, 4);
     blake2b_init_param(ctx, &P);
 }
+
+static void setperson(blake2b_state *ctx) { setperson_p(ctx, "ZcashPoW"); }
 
 static void genhash(const blake2b_state *ctx, u32 idx, uchar *hash) {
     blake2b_state state = *ctx;
@@ -131,6 +133,27 @@ int mh_excc_verify(const uint8_t *header, const uint32_t *sol) {
     blake2b_state ctx;
     setperson(&ctx);
     blake2b_update(&ctx, header, 180);
+    uchar hash[WN / 8];
+    return verifyrec(&ctx, sol, hash, WK);
+}
+
+
+// Zcash-style coins (BitcoinZ: personalization "BitcoinZ"): the BLAKE2b state after a whole
+// header of `len` bytes (140 for Zcash-style headers, nonce included).
+void mh_eq1445_setstate_p(uint8_t *state, const char *person8, const uint8_t *data, uint32_t len) {
+    blake2b_state ctx;
+    setperson_p(&ctx, person8);
+    blake2b_update(&ctx, data, len);
+    memcpy(state, &ctx, sizeof(ctx));
+}
+
+// Check 32 indices against a header of `len` bytes with the given personalization. 0 = valid.
+int mh_eq1445_verify_p(const char *person8, const uint8_t *data, uint32_t len, const uint32_t *sol) {
+    if (duped(sol))
+        return 2;
+    blake2b_state ctx;
+    setperson_p(&ctx, person8);
+    blake2b_update(&ctx, data, len);
     uchar hash[WN / 8];
     return verifyrec(&ctx, sol, hash, WK);
 }

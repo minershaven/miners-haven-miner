@@ -16,6 +16,8 @@ pub enum Kind {
     Z,
     /// Epic Cash: ProgPoW 0.9.2 as written (ProgPowZ's keccak but the standard math-op order)
     Epic,
+    /// Veil: ProgPoW 0.9.4 as written (FiroPoW's keccak padding) with a 10-block period and a 2 GB first DAG
+    Veil,
 }
 
 /// The parameters that differ between the ProgPoW coins.
@@ -51,6 +53,13 @@ pub const PROGPOWZ: Variant = Variant {
 pub const PROGPOW_EPIC: Variant = Variant {
     kind: Kind::Epic, epoch_length: 30000, full_init: 1 << 30, full_growth: 1 << 23, parents: 256,
     period: 50, cnt_cache: 12, cnt_math: 20,
+};
+
+/// Veil (VEIL): ProgPoW 0.9.4 over Veil's ethash (2 GB first DAG, 12 MB more each epoch, 512 parents).
+/// Veil restarted its epoch count at its DAG-size fork; the pool's seed hash names the epoch.
+pub const PROGPOW_VEIL: Variant = Variant {
+    kind: Kind::Veil, epoch_length: 8175, full_init: 1 << 31, full_growth: (1 << 23) | (1 << 22), parents: 512,
+    period: 10, cnt_cache: 11, cnt_math: 18,
 };
 
 /// Etchash (Ethereum Classic): plain ethash over the same DAG, 60000-block epochs since ECIP-1099.
@@ -498,7 +507,7 @@ pub fn seed_state(kind: Kind, header: &[u32; 8], nonce: u64) -> ([u32; 8], u32, 
     st[9] = (nonce >> 32) as u32;
     match kind {
         Kind::Kaw | Kind::Evr => st[10..25].copy_from_slice(pad(kind)),
-        Kind::Firo => {
+        Kind::Firo | Kind::Veil => {
             st[10] = 1;
             st[18] = 0x80008081;
         }
@@ -522,7 +531,7 @@ pub fn final_hash(kind: Kind, header: &[u32; 8], seed8: &[u32; 8], seed_lo: u32,
             st[8..16].copy_from_slice(mix);
             st[16..25].copy_from_slice(&pad(kind)[..9]);
         }
-        Kind::Firo => {
+        Kind::Firo | Kind::Veil => {
             st[..8].copy_from_slice(seed8);
             st[8..16].copy_from_slice(mix);
             st[17] = 1;
@@ -621,6 +630,37 @@ mod evr_tests {
             let light = Light::new(EVRPROGPOW, height / EVRPROGPOW.epoch_length);
             let (f, m) = hash(&light, height, &header, nonce);
             assert_eq!((hex(&f), hex(&m)), (fin.to_string(), mix.to_string()), "height {height}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod veil_tests {
+    use super::*;
+
+    /// Veil's ProgPoW on the CPU matches Veil's own C++ (src/crypto/ethash in the Veil node, as
+    /// libveilprogpow builds it for the pool): header bytes i*7+3, light-cache hashes.
+    #[test]
+    fn veil_matches_the_node() {
+        let mut header = [0u8; 32];
+        for (i, b) in header.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(7).wrapping_add(3);
+        }
+        for (epoch, height, nonce, fin, mix) in [
+            (5u64, 41000u64, 0x0123456789abcdefu64,
+             "01d0c9637a865e81eb034120a7c1fc54ec2d584e098fe7e45fa92b9627702e62",
+             "15a81f9accc4c48d2467b09ea8a706a39d120fbd822bb9beb7884bae5ab00f91"),
+            (0, 12, 0xffffffffffffffff,
+             "6c6cbdaa3bcada26d1a6056fab6cd35928f22afe8503168546ac69ba7bcb6959",
+             "eb4042f2e2b07f6c7d4cae13614cc56a0520fbd0e9e6a48529e84bf7eb8f2415"),
+            (7, 57351, 0x00000000deadbeef,
+             "ee93577a332f7ffc9050c4efbe60e54bf462b371f6f9e152aaed418aed63b387",
+             "3e8fad1306d27824ec5063b322ebb4fb9e5ac3f4e0a9aa442b2212acf3a63b2b"),
+        ] {
+            let light = Light::new(PROGPOW_VEIL, epoch);
+            let (f, m) = hash(&light, height, &header, nonce);
+            assert_eq!(hex::encode(f), fin, "final hash, epoch {epoch}");
+            assert_eq!(hex::encode(m), mix, "mix hash, epoch {epoch}");
         }
     }
 }
