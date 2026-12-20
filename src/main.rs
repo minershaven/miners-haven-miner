@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), nemb (Nember, EmberPow), firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]

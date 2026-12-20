@@ -70,6 +70,7 @@ COINS
   On your NVIDIA graphics card: EXCC (ExchangeCoin, Equihash 144,5) - needs 3 GB of graphics memory or more
   On your NVIDIA graphics card: BTCZ (BitcoinZ, Equihash 144,5 Zhash) - needs 3 GB of graphics memory or more
   On your graphics card (GPU): VEIL (Veil, ProgPoW) - needs 4 GB of graphics memory or more; EU server only
+  On your graphics card (GPU): NEMB (Nember, EmberPow) - the DAG stays at 2.5 GB, so 4 GB cards work
   On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  SLNT (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
   On your graphics card (GPU): EVR (Evrmore, EvrProgPoW) - needs 6 GB of graphics memory or more
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more
@@ -126,7 +127,7 @@ COMMAND LINE (mhminer.exe)
   Options:
     --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
                   --exchange ticker:address
-    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, btcz, veil, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
+    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, btcz, veil, nemb, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals

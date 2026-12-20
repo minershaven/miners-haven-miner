@@ -233,7 +233,7 @@ fn run_bench(dev: &Device, algo: Algo, light: bool, log: &Log) -> f64 {
         (Device::Gpu { index, .. }, Algo::Autolykos) => crate::ergominer::bench(&[*index], secs, quiet),
         (Device::Gpu { index, .. }, Algo::Blake2b) => crate::blake2bminer::bench(&[*index], secs, quiet),
         (Device::Gpu { index, .. }, Algo::Pearl) => crate::pearlminer::bench_gpu(*index, secs, log).unwrap_or(0.0),
-        (Device::Gpu { index, .. }, a @ (Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash | Algo::EpicProgPow | Algo::VeilProgPow)) => crate::gpu::bench(a, &[*index], secs, quiet),
+        (Device::Gpu { index, .. }, a @ (Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash | Algo::EpicProgPow | Algo::VeilProgPow | Algo::EmberPow)) => crate::gpu::bench(a, &[*index], secs, quiet),
         _ => 0.0,
     }
 }

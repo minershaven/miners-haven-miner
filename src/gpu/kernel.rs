@@ -202,7 +202,7 @@ pub fn search_source(v: &Variant, prog_seed: u64) -> String {
 
     // first and final keccak per variant
     let (seed_fill, seed_out, final_fill) = match v.kind {
-        Kind::Kaw | Kind::Evr => (
+        Kind::Kaw | Kind::Evr | Kind::Ember => (
             "for (int i = 10; i < 25; i++) st[i] = KAWPOW_PAD[i - 10];",
             "seed_lo = st[0]; seed_hi = st[1];",
             "for (int i = 0; i < 8; i++) st[i] = seed8[i]; for (int i = 0; i < 8; i++) st[8 + i] = digest[i]; for (int i = 16; i < 25; i++) st[i] = KAWPOW_PAD[i - 16];",

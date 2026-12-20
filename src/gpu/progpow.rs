@@ -18,6 +18,9 @@ pub enum Kind {
     Epic,
     /// Veil: ProgPoW 0.9.4 as written (FiroPoW's keccak padding) with a 10-block period and a 2 GB first DAG
     Veil,
+    /// Nember's EmberPow: KawPoW with its own padding ("NEMBER-EMBERPOW"), a seed chain that starts at
+    /// keccak256("Nember"), and a light cache and DAG fixed at the size of ethash epoch 192 (2.5 GB)
+    Ember,
 }
 
 /// The parameters that differ between the ProgPoW coins.
@@ -62,6 +65,14 @@ pub const PROGPOW_VEIL: Variant = Variant {
     period: 10, cnt_cache: 11, cnt_math: 18,
 };
 
+/// Nember (NEMB): EmberPow. KawPoW's maths and 7500-block epochs; the DAG never grows (see `size_epoch`).
+pub const EMBERPOW: Variant = Variant {
+    kind: Kind::Ember, epoch_length: 7500, full_init: 1 << 30, full_growth: 1 << 23, parents: 512,
+    period: 3, cnt_cache: 11, cnt_math: 18,
+};
+/// EmberPow's light cache and DAG always have the ethash size of this epoch.
+pub const EMBERPOW_SIZE_EPOCH: u64 = 192;
+
 /// Etchash (Ethereum Classic): plain ethash over the same DAG, 60000-block epochs since ECIP-1099.
 /// Only `full_init`, `full_growth`, `parents` and `epoch_length` are used; the ProgPoW fields are not.
 pub const ETCHASH: Variant = Variant {
@@ -81,9 +92,21 @@ const RAVENCOIN_KAWPOW: [u32; 15] = [0x72, 0x41, 0x56, 0x45, 0x4E, 0x43, 0x4F, 0
 /// "EVRMORE-PROGPOW"
 pub const EVRMORE_PROGPOW: [u32; 15] = [0x45, 0x56, 0x52, 0x4D, 0x4F, 0x52, 0x45, 0x2D, 0x50, 0x52, 0x4F, 0x47, 0x50, 0x4F, 0x57];
 
+/// "NEMBER-EMBERPOW"
+pub const NEMBER_EMBERPOW: [u32; 15] = [0x4E, 0x45, 0x4D, 0x42, 0x45, 0x52, 0x2D, 0x45, 0x4D, 0x42, 0x45, 0x52, 0x50, 0x4F, 0x57];
+
 /// The 15-word keccak padding of the KawPoW family.
 pub fn pad(kind: Kind) -> &'static [u32; 15] {
-    if kind == Kind::Evr { &EVRMORE_PROGPOW } else { &RAVENCOIN_KAWPOW }
+    match kind {
+        Kind::Evr => &EVRMORE_PROGPOW,
+        Kind::Ember => &NEMBER_EMBERPOW,
+        _ => &RAVENCOIN_KAWPOW,
+    }
+}
+
+/// The epoch whose size the light cache and DAG take (EmberPow's never grow).
+pub fn size_epoch(kind: Kind, epoch: u64) -> u64 {
+    if kind == Kind::Ember { EMBERPOW_SIZE_EPOCH } else { epoch }
 }
 
 #[inline]
@@ -193,11 +216,21 @@ pub fn light_items(epoch: u64) -> u64 {
 
 /// Number of 1024-bit dataset items (the DAG is twice as many 512-bit nodes).
 pub fn full_items(v: &Variant, epoch: u64) -> u64 {
+    let epoch = size_epoch(v.kind, epoch);
     largest_prime(v.full_init / 128 + epoch * (v.full_growth / 128))
 }
 
 pub fn seed_hash(epoch: u64) -> [u8; 32] {
-    let mut s = [0u8; 32];
+    seed_hash_for(Kind::Kaw, epoch)
+}
+
+/// The first seed of the chain: 32 zero bytes, except EmberPow's keccak256("Nember").
+fn seed0(kind: Kind) -> [u8; 32] {
+    if kind == Kind::Ember { Keccak256::digest(b"Nember").into() } else { [0u8; 32] }
+}
+
+pub fn seed_hash_for(kind: Kind, epoch: u64) -> [u8; 32] {
+    let mut s = seed0(kind);
     for _ in 0..epoch {
         s = Keccak256::digest(s).into();
     }
@@ -206,7 +239,11 @@ pub fn seed_hash(epoch: u64) -> [u8; 32] {
 
 /// Epoch whose seed hash this is (pools send the seed, not the epoch).
 pub fn epoch_of_seed(seed: &[u8; 32]) -> Option<u64> {
-    let mut s = [0u8; 32];
+    epoch_of_seed_for(Kind::Kaw, seed)
+}
+
+pub fn epoch_of_seed_for(kind: Kind, seed: &[u8; 32]) -> Option<u64> {
+    let mut s = seed0(kind);
     for e in 0..60000 {
         if &s == seed {
             return Some(e);
@@ -254,8 +291,8 @@ impl Light {
     /// Sizes from `epoch`, seed from `seed_epoch`. They differ for Etchash: since ECIP-1099 an epoch
     /// is 60000 blocks but the seed still advances every 30000, so epoch E uses seed 2E.
     pub fn with_seed(v: Variant, epoch: u64, seed_epoch: u64) -> Light {
-        let n = light_items(epoch) as usize;
-        let seed = seed_hash(seed_epoch);
+        let n = light_items(size_epoch(v.kind, epoch)) as usize;
+        let seed = seed_hash_for(v.kind, seed_epoch);
         let mut cache: Vec<[u8; 64]> = Vec::with_capacity(n);
         let mut item = keccak512(&seed);
         cache.push(item);
@@ -506,7 +543,7 @@ pub fn seed_state(kind: Kind, header: &[u32; 8], nonce: u64) -> ([u32; 8], u32, 
     st[8] = nonce as u32;
     st[9] = (nonce >> 32) as u32;
     match kind {
-        Kind::Kaw | Kind::Evr => st[10..25].copy_from_slice(pad(kind)),
+        Kind::Kaw | Kind::Evr | Kind::Ember => st[10..25].copy_from_slice(pad(kind)),
         Kind::Firo | Kind::Veil => {
             st[10] = 1;
             st[18] = 0x80008081;
@@ -526,7 +563,7 @@ pub fn seed_state(kind: Kind, header: &[u32; 8], nonce: u64) -> ([u32; 8], u32, 
 pub fn final_hash(kind: Kind, header: &[u32; 8], seed8: &[u32; 8], seed_lo: u32, seed_hi: u32, mix: &[u32; 8]) -> [u32; 8] {
     let mut st = [0u32; 25];
     match kind {
-        Kind::Kaw | Kind::Evr => {
+        Kind::Kaw | Kind::Evr | Kind::Ember => {
             st[..8].copy_from_slice(seed8);
             st[8..16].copy_from_slice(mix);
             st[16..25].copy_from_slice(&pad(kind)[..9]);
@@ -662,5 +699,57 @@ mod veil_tests {
             assert_eq!(hex::encode(f), fin, "final hash, epoch {epoch}");
             assert_eq!(hex::encode(m), mix, "mix hash, epoch {epoch}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ember_tests {
+    use super::*;
+
+    fn run(cases: &[(u64, &str, u64, &str, &str)]) {
+        let mut lights: std::collections::HashMap<u64, Light> = Default::default();
+        for &(height, header, nonce, mix, fin) in cases {
+            let epoch = height / EMBERPOW.epoch_length;
+            let light = lights.entry(epoch).or_insert_with(|| Light::new(EMBERPOW, epoch));
+            let h: [u8; 32] = hex::decode(header).unwrap().try_into().unwrap();
+            let (f, m) = hash(light, height, &h, nonce);
+            assert_eq!(hex::encode(m), mix, "mix at height {height}");
+            assert_eq!(hex::encode(f), fin, "final at height {height}");
+        }
+    }
+
+    /// Seeds and sizes from Nember's docs: the chain starts at keccak256("Nember"), DAG fixed at 2.5 GB.
+    #[test]
+    fn emberpow_seed_and_sizes() {
+        assert_eq!(hex::encode(seed_hash_for(Kind::Ember, 0)), "365192176ad66433db1f0fb78263a0546db6647a964ba5c7b15d702c35fa7695");
+        assert_eq!(hex::encode(seed_hash_for(Kind::Ember, 1)), "94b52135dac97de9b614621d48ecdfd40078eba5070bf40e5b6b3230c194720e");
+        assert_eq!(epoch_of_seed_for(Kind::Ember, &seed_hash_for(Kind::Ember, 5)), Some(5));
+        assert_eq!(full_items(&EMBERPOW, 0), 20_971_507);
+        assert_eq!(full_items(&EMBERPOW, 900), 20_971_507);
+        assert_eq!(light_items(size_epoch(Kind::Ember, 0)), 655_357);
+    }
+
+    /// Nember's published EmberPow test vectors (nember-miner ethash/test/progpow_test_vectors.hpp).
+    #[test]
+    fn emberpow_matches_nembers_vectors() {
+        run(&[
+            (0, "0000000000000000000000000000000000000000000000000000000000000000", 0x0000000000000000, "28905232da27db5987bfd3ab5203bc53cd3deeb2080f78eae0e4d8702be87610", "507a1a66cf214b0183ed9a29adb7d87d32b330fb49f4f18ed209d7dc50f13792"),
+            (49, "63155f732f2bf556967f906155b510c917e48e99685ead76ea83f4eca03ab12b", 0x0000000007073c07, "29f3df491513380479f768eb9e851294cbf87b5a45441d2840aa3df3af0e967f", "d2745e8ae81908f7da7a58e2b48ee28f618894f4cbb40377a1a1f61151506b61"),
+            (50, "9e7248f20914913a73d80a70174c331b1d34f260535ac3631d770e656b5dd922", 0x00000000076e482e, "cf99ef9bdfbc592836c0e6aff315d4670f5520cb9f0b2042f85a1ce2adeda9b7", "c6e3d549fe70e6ac2b4a4b83fadd626256719b42efc88166bcfac3fb35f30dc7"),
+            (99, "de37e1824c86d35d154cf65a88de6d9286aec4f7f10c3fc9f0fa1bcc2687188d", 0x000000003917afab, "b8d04f4d2155dba80e2e22b782843bac5b4d6929ec6b6b1679b9e3a0df8f4ee2", "3df131ba7de91570704beaa4610e3a0345f373762f2337531d742b7fd3982984"),
+            (29950, "ac7b55e801511b77e11d52e9599206101550144525b5679f2dab19386f23dcce", 0x005d409dbc23a62a, "447d5aac376595a20ac710ce446a86ccb335162e182e4bc878d3a1e092f2a24a", "6c8f79b2bb7a8ce8d280a1a87e5d38518f110bb897defa4940bb36c3bec68225"),
+            (29999, "e43d7e0bdc8a4a3f6e291a5ed790b9fa1a0948a2b9e33c844888690847de19f5", 0x005db5fa4c2a3d03, "b8adceeaed89c4fe213d826ed12c688ea3553e00be6eda9a13221a3986f1850d", "809494aaa847c3da09dbc6aefd9230b4be0639939d33d938e3534a11977abe4d"),
+            (1, "ffeeddccbbaa9988776655443322110000112233445566778899aabbccddeeff", 0x123456789abcdef0, "15115d5d59d7656dfaca6504671747287f928532c6d4bdbe6c6216c064c189cd", "945060879949c1f87e6b6f81468aea72bb9bdbb39e57634cf69be594d2f72d74"),
+        ]);
+    }
+
+    /// Real Nember mainnet blocks (header hash, nonce, mix and block hash from the node).
+    #[test]
+    fn emberpow_matches_the_chain() {
+        run(&[
+            (1, "4198092bf2fc4958a0eb21009d6edf11363f9ea019960f09f3748dd0fe57b422", 2074624197880973348u64, "32458fabb1dd2ee136bab8d33f3b093acff2145dde734fd0545485ca0c8847de", "000000f9372b9f2128fa6d4c0a0896b9cbe03f0a169479e5dca9d11bbbf891b9"),
+            (7499, "73c051132c36bb13900d6efca28edfec214cad3f3230152ef481991e418f655e", 175121737704729169u64, "a3c4d5e9fb4cc466cd51f22b7fe2f13134bfe36eb11277da3b47bd8a4eceeeae", "0000000018d1f3b31337fb7c0050d3f379308731a380458124e9c0fbc6abe992"),
+            (7500, "734a82a50c6295bdbe11a05757f84f5eac029d844a6523ad52d1251374e9f8bc", 7208536454317155419u64, "357215b083e5736c1d0170305471ba7988af19acc30d69d27cef954a32cd46c6", "0000000008c36ad1c323c5ee5614864105218502f2a523d9a8cf0047b46e215e"),
+        ]);
     }
 }

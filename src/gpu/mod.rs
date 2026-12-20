@@ -36,6 +36,7 @@ pub fn variant(algo: Algo) -> Variant {
         Algo::ProgPowZ => progpow::PROGPOWZ,
         Algo::EpicProgPow => progpow::PROGPOW_EPIC,
         Algo::VeilProgPow => progpow::PROGPOW_VEIL,
+        Algo::EmberPow => progpow::EMBERPOW,
         Algo::Etchash => progpow::ETCHASH,
         _ => progpow::KAWPOW,
     }
@@ -221,7 +222,7 @@ fn job_epoch(v: &Variant, job: &GpuJob) -> u64 {
     if let Some(e) = LAST.with(|l| l.borrow().filter(|(s, _)| *s == job.seed).map(|(_, e)| e)) {
         return e;
     }
-    let e = if is_etc(v) { etchash::epoch_of_etc_seed(&job.seed) } else { progpow::epoch_of_seed(&job.seed) }
+    let e = if is_etc(v) { etchash::epoch_of_etc_seed(&job.seed) } else { progpow::epoch_of_seed_for(v.kind, &job.seed) }
         .unwrap_or(job.height / v.epoch_length);
     LAST.with(|l| *l.borrow_mut() = Some((job.seed, e)));
     e
@@ -341,6 +342,7 @@ pub fn bench(algo: Algo, gpus: &[usize], secs: u64, log: Log) -> f64 {
         Algo::ProgPowZ => 100,
         Algo::EpicProgPow => 128,
         Algo::VeilProgPow => 40,
+        Algo::EmberPow => 3,
         _ => 180,
     };
     let infos: Vec<GpuInfo> = list_gpus().into_iter().filter(|g| gpus.is_empty() || gpus.contains(&g.index)).collect();

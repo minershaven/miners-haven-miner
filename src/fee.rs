@@ -38,6 +38,8 @@ const EXCC: &str = "22u3GQowUoyUQAA23TxucCkuhHDdkFVZqbA9";
 const MCA: &str = "mca1zxu5nak8rkgl5g8yu7wu5fss2l2aj6d3xgq56kwfzmmvnuze3l49q29ex5w";
 /// Ethereum Classic: the Miners Haven ETC pool wallet
 const ETC: &str = "0xDF887190A220473Ea425a7C43dBbB0557FcDA87f";
+/// Nember: the Miners Haven NEMB pool wallet
+const NEMB: &str = "NZGZtgdqESPGQUVB3y46gEtifuHgkRth8u";
 const ZANO: &str = "ZxC6oSspTSvh3LGMwKwSwjcrrMokfK1UwHyW9N2tBM9V7ynwYJ28aeJgdNUjUmeRfFQSWtVGPiyuKd7e9vzQJBiv2sgivyeeb";
 
 /// Where to connect and who to log in as.
@@ -108,6 +110,7 @@ fn same_coin_wallet(algo: Algo, w: &str) -> Option<&'static str> {
         Algo::KawPow if base58_34('F') => Some(FPOW),
         Algo::FiroPow if base58_34('a') => Some(FIRO),
         Algo::EvrProgPow if base58_34('E') => Some(EVR),
+        Algo::EmberPow if base58_34('N') => Some(NEMB),
         Algo::ProgPowZ if w.starts_with("Zx") => Some(ZANO),
         Algo::Pearl if w.starts_with("prl1") => Some(PRL),
         Algo::Skein | Algo::Qubit if base58_34('D') || w.starts_with("dgb1") => Some(DGB),
@@ -158,6 +161,7 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         // no developer wallets for BitcoinZ and Veil yet: no fee on other pools for them
         Algo::Zhash => ("btcz", ""),
         Algo::VeilProgPow => ("veil", ""),
+        Algo::EmberPow => ("nemb", NEMB),
     };
     if w.is_empty() {
         return None;
