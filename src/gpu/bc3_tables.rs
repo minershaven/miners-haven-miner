@@ -231,6 +231,100 @@ pub fn ec_table(window: u32) -> Vec<u64> {
     out
 }
 
+// ---- tables of the fast NVIDIA kernel (tools/bc3gpu/bc3_fast.cl) ---------------------------------
+// These run to gigabytes, so they are made row by row on all processor cores and handed to `put`
+// (word offset in the table, words) as they come.
+
+/// Curve rows for signed digits of `w` bits: 256 / w + 1 digits, j * 2^(w * d) * P for j = 1..=2^(w-1);
+/// the top digit is unsigned and has only the bits that are left.
+pub fn signed_digits(w: u32) -> usize {
+    256 / w as usize + 1
+}
+fn signed_row_len(w: u32, d: usize) -> usize {
+    if d + 1 == signed_digits(w) { 1 << (256 - w as usize * d) } else { 1 << (w - 1) }
+}
+/// Words in the whole curve table.
+pub fn signed_ec_words(w: u32) -> usize {
+    4 * 8 * (0..signed_digits(w)).map(|d| signed_row_len(w, d)).sum::<usize>()
+}
+
+/// j * b for j = 1..=n (n a power of two), doubling the finished part each time.
+fn multiples(b: Pt, n: usize) -> Vec<Pt> {
+    let mut row = Vec::with_capacity(n);
+    row.push(b);
+    while row.len() < n {
+        let k = row.len();
+        let top = row[k - 1];
+        let mut next = add_all(&row[..k - 1], &top); // j + k for j < k
+        next.push(double_all(&[top])[0]);
+        row.extend(next);
+    }
+    row
+}
+
+fn in_order<T: Send>(jobs: usize, make: impl Fn(usize) -> T + Sync, mut put: impl FnMut(usize, T) -> Result<(), String>) -> Result<(), String> {
+    use rayon::prelude::*;
+    let step = rayon::current_num_threads().clamp(1, 16);
+    for from in (0..jobs).step_by(step) {
+        let part: Vec<T> = (from..jobs.min(from + step)).into_par_iter().map(&make).collect();
+        for (i, t) in part.into_iter().enumerate() {
+            put(from + i, t)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn signed_ec_table(w: u32, mut put: impl FnMut(usize, &[u64]) -> Result<(), String>) -> Result<(), String> {
+    let nd = signed_digits(w);
+    // first entry of each row: 2^(w * d) * P
+    let mut bases: Vec<Pt> = Vec::with_capacity(4 * nd);
+    for p in POINTS {
+        let mut b = p;
+        for _ in 0..nd {
+            bases.push(b);
+            for _ in 0..w {
+                b = double_all(&[b])[0];
+            }
+        }
+    }
+    let curve: usize = (0..nd).map(|d| signed_row_len(w, d)).sum();
+    let make = |i: usize| -> Vec<u64> {
+        multiples(bases[i], signed_row_len(w, i % nd)).iter().flat_map(|(x, y)| x.iter().chain(y.iter()).copied()).collect()
+    };
+    in_order(4 * nd, make, |i, words| put(8 * ((i / nd) * curve + ((i % nd) << (w - 1))), &words))
+}
+
+/// Digits of the fixed-base powers with `w` bits per row, and the words of their table (the last row is short).
+fn pow_rows(w: u32) -> usize {
+    256usize.div_ceil(w as usize)
+}
+fn pow_row_len(w: u32, i: usize) -> usize {
+    1 << (256 - w as usize * i).min(w as usize)
+}
+pub fn pow256_words(w: u32) -> usize {
+    4 * (0..pow_rows(w)).map(|i| pow_row_len(w, i)).sum::<usize>()
+}
+pub fn pow256_rows(w: u32, mut put: impl FnMut(usize, &[u64]) -> Result<(), String>) -> Result<(), String> {
+    let mut bases = Vec::new();
+    let mut b = G256;
+    for _ in 0..pow_rows(w) {
+        bases.push(b);
+        for _ in 0..w {
+            b = mul_c(&b, &b, C_F256);
+        }
+    }
+    let make = |i: usize| -> Vec<u64> {
+        let mut cur: Fe = [1, 0, 0, 0];
+        let mut out = Vec::with_capacity(4 * pow_row_len(w, i));
+        for _ in 0..pow_row_len(w, i) {
+            out.extend_from_slice(&cur);
+            cur = mul_c(&cur, &bases[i], C_F256);
+        }
+        out
+    };
+    in_order(bases.len(), make, |i, words| put(4 * (i << w), &words))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +350,26 @@ mod tests {
     fn field_inverse() {
         let a: Fe = [0x1234_5678_9abc_def0, 7, 0, 0x0fff_ffff_ffff_ffff];
         assert_eq!(mul(&a, &inv(&a)), [1, 0, 0, 0]);
+    }
+
+    /// The rows of the fast kernel's tables hold the same points and powers as the plain tables.
+    #[test]
+    fn signed_and_wide_rows_match_the_plain_tables() {
+        let w = 10;
+        let mut got = vec![0u64; signed_ec_words(w)];
+        signed_ec_table(w, |at, v| { got[at..at + v.len()].copy_from_slice(v); Ok(()) }).unwrap();
+        let plain = ec_table(w);
+        let (nd, plain_row, curve) = (signed_digits(w), (1usize << w) - 1, signed_ec_words(w) / 4);
+        for c in 0..4 {
+            for d in 0..nd {
+                let n = signed_row_len(w, d).min(plain_row);
+                let a = c * curve + 8 * (d << (w - 1));
+                let b = 8 * (c * digits(w) * plain_row + d * plain_row);
+                assert!(got[a..a + 8 * n] == plain[b..b + 8 * n], "curve {c} digit {d}");
+            }
+        }
+        let mut pw = vec![0u64; pow256_words(w)];
+        pow256_rows(w, |at, v| { pw[at..at + v.len()].copy_from_slice(v); Ok(()) }).unwrap();
+        assert!(pw[..] == pow256_table(w)[..pw.len()]);
     }
 }

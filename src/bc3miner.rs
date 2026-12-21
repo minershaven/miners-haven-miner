@@ -168,6 +168,10 @@ impl Card {
     fn search(&mut self, start: u32, target: &[u64; 4], count: usize) -> Result<Vec<u32>, String> {
         match self { Card::Cl(g) => g.search(start, target, count), Card::Cuda(g) => g.search(start, target, count) }
     }
+    /// Searches should be a multiple of this many nonces.
+    fn unit(&self) -> usize {
+        match self { Card::Cl(_) => 64, Card::Cuda(g) => g.unit() }
+    }
     fn path(&self) -> String {
         match self { Card::Cl(_) => "OpenCL".into(), Card::Cuda(g) => format!("CUDA ({} registers, {}/{}-bit tables)", g.registers(), g.ec_window, g.fp_window) }
     }
@@ -215,7 +219,8 @@ fn gpu_worker(gi: usize, threads: usize, info: GpuInfo, sh: Arc<Shared>, client:
         Err(e) => { log(&format!("{name}: could not start: {e}")); return; }
     };
     log(&format!("{name}: BC3Hash kernel ready on {} (checked against the CPU)", gpu.path()));
-    let mut batch: usize = 1 << 10;
+    let unit = gpu.unit();
+    let mut batch: usize = unit.max(1 << 10);
     // extranonce2: cards count down from 0xff in the top byte (CPU threads count up from 0)
     let mut en2_counter: u64 = 0;
     while !sh.stop.load(Ordering::Relaxed) {
@@ -242,7 +247,8 @@ fn gpu_worker(gi: usize, threads: usize, info: GpuInfo, sh: Arc<Shared>, client:
                 break;
             }
             let diff = f64::from_bits(sh.diff.load(Ordering::Relaxed));
-            let count = batch.min(((1u64 << 32) - nonce) as usize);
+            let count = batch.min(((1u64 << 32) - nonce) as usize / unit * unit);
+            if count == 0 { break } // too few left to fill the card: take the next extranonce
             let t0 = Instant::now();
             let found = match gpu.search(nonce as u32, &target_limbs(diff), count) {
                 Ok(f) => f,
@@ -252,7 +258,7 @@ fn gpu_worker(gi: usize, threads: usize, info: GpuInfo, sh: Arc<Shared>, client:
             nonce += count as u64;
             sh.hashes[threads + gi].fetch_add(count as u64, Ordering::Relaxed);
             *sh.rates[gi].lock().unwrap() = count as f64 / dt.max(1e-6);
-            if dt < KERNEL_MIN_SECS && batch < (1 << 26) { batch *= 2; } else if dt > KERNEL_MAX_SECS && batch > 64 { batch /= 2; }
+            if dt < KERNEL_MIN_SECS && batch < (1 << 26) { batch *= 2; } else if dt > KERNEL_MAX_SECS && batch >= 2 * unit { batch = batch / 2 / unit * unit; }
             for nc in found {
                 header[76..].copy_from_slice(&nc.to_le_bytes());
                 let h = bc3::hash(&header);
@@ -344,14 +350,15 @@ pub fn bench_gpu(gpus: &[usize], secs: u64, log: Log) -> f64 {
         log(&format!("GPU{} {}: {} kernel ready and checked against the CPU in {:.1}s", info.index, info.name, g.path(), t.elapsed().as_secs_f64()));
         let _ = g.set_header(&[9u8; 80]);
         let none = [0u64; 4];
-        let mut batch = 1usize << 10;
+        let unit = g.unit();
+        let mut batch = unit.max(1 << 10);
         let mut n = 0u32;
         for _ in 0..10 {
             let t = Instant::now();
             let _ = g.search(n, &none, batch);
             n = n.wrapping_add(batch as u32);
             let dt = t.elapsed().as_secs_f64();
-            if dt < KERNEL_MIN_SECS && batch < (1 << 26) { batch *= 2; } else if dt > KERNEL_MAX_SECS && batch > 64 { batch /= 2; }
+            if dt < KERNEL_MIN_SECS && batch < (1 << 26) { batch *= 2; } else if dt > KERNEL_MAX_SECS && batch >= 2 * unit { batch = batch / 2 / unit * unit; }
         }
         let t0 = Instant::now();
         let mut done = 0u64;

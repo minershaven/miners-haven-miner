@@ -99,6 +99,16 @@ pub struct Device {
     pub pci_bus: Option<u32>,
 }
 
+/// The number of processors (streaming multiprocessors) on card `index`.
+pub fn processors(index: usize) -> u32 {
+    let Some(a) = api() else { return 1 };
+    let (mut dev, mut n) = (0, 0);
+    unsafe {
+        if (a.device_get)(&mut dev, index as c_int) != 0 || (a.device_attr)(&mut n, 16, dev) != 0 { return 1 }
+    }
+    n.max(1) as u32
+}
+
 /// NVIDIA cards the driver exposes (empty when there is no NVIDIA driver).
 pub fn devices() -> Vec<Device> {
     let Some(a) = api() else { return vec![] };
@@ -213,6 +223,15 @@ impl Context {
             return Err("upload larger than the GPU buffer".into());
         }
         check("copying to the GPU", unsafe { (api().unwrap().h2d)(buf.ptr, data.as_ptr() as *const c_void, bytes) })
+    }
+
+    /// Copy to the GPU, `at` bytes into the buffer.
+    pub fn upload_at<T: Copy>(&self, buf: &Buffer, at: usize, data: &[T]) -> Result<(), String> {
+        let bytes = std::mem::size_of_val(data);
+        if at + bytes > buf.len {
+            return Err("upload larger than the GPU buffer".into());
+        }
+        check("copying to the GPU", unsafe { (api().unwrap().h2d)(buf.ptr + at as u64, data.as_ptr() as *const c_void, bytes) })
     }
 
     pub fn download<T: Copy>(&self, buf: &Buffer, out: &mut [T]) -> Result<(), String> {
