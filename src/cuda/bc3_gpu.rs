@@ -54,8 +54,13 @@ pub struct Bc3Cuda {
 impl Bc3Cuda {
     /// Open CUDA card `index` (the driver's numbering). `memory` is the card's memory in bytes.
     pub fn open(index: usize, memory: u64) -> Result<Bc3Cuda, String> {
+        Self::open_with(index, memory, true)
+    }
+
+    /// `fast: false` skips the fast kernel (the caller's fallback when it fails its check on a card).
+    pub fn open_with(index: usize, memory: u64, fast: bool) -> Result<Bc3Cuda, String> {
         let modern = super::devices().iter().any(|d| d.index == index && d.capability >= (7, 0));
-        if modern && std::env::var("MH_BC3_PLAIN").is_err() {
+        if fast && modern && std::env::var("MH_BC3_PLAIN").is_err() {
             // development: MH_BC3_FAST_PTX=file with MH_BC3_WINDOW, MH_BC3_FPWINDOW and MH_BC3_BATCH as it was built
             if let Some(ptx) = std::env::var("MH_BC3_FAST_PTX").ok().and_then(|p| std::fs::read_to_string(p).ok()) {
                 let e = env_u32("MH_BC3_WINDOW", 9, 24).unwrap_or(20);
@@ -159,6 +164,10 @@ impl Bc3Cuda {
     /// How many nonces a search should be a multiple of.
     pub fn unit(&self) -> usize {
         self.unit
+    }
+
+    pub fn is_fast(&self) -> bool {
+        self.fast
     }
 
     /// Registers the driver gave each thread of the search kernel.

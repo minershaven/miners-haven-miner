@@ -192,17 +192,21 @@ fn cuda_index(info: &GpuInfo) -> Option<usize> {
 fn open_gpu(info: &GpuInfo, log: &Log) -> Result<Card, String> {
     if info.nvidia && std::env::var("MH_BC3_CUDA").map(|v| v != "0").unwrap_or(true) {
         if let Some(index) = cuda_index(info) {
-            let opened = crate::cuda::bc3_gpu::Bc3Cuda::open(index, info.memory).and_then(|mut g| {
-                // MH_BC3_NOCHECK: skip the comparison (only for timing experimental kernels; results are still
-                // checked on the CPU before they are sent)
-                if std::env::var("MH_BC3_NOCHECK").is_err() {
-                    crate::gpu::bc3_cl::check_against_cpu(64, |h| g.hash_headers(h))?;
+            // the fast kernel first; if it does not start or fails its check on this card, the plain one
+            for fast in [true, false] {
+                let opened = crate::cuda::bc3_gpu::Bc3Cuda::open_with(index, info.memory, fast).and_then(|mut g| {
+                    // MH_BC3_NOCHECK: skip the comparison (only for timing experimental kernels; results are still
+                    // checked on the CPU before they are sent)
+                    if std::env::var("MH_BC3_NOCHECK").is_err() {
+                        crate::gpu::bc3_cl::check_against_cpu(64, |h| g.hash_headers(h))?;
+                    }
+                    Ok(g)
+                });
+                match opened {
+                    Ok(g) => return Ok(Card::Cuda(g)),
+                    Err(e) if fast => log(&format!("GPU{}: the fast BC3 kernel did not start ({e}); using the standard one", info.index)),
+                    Err(e) => log(&format!("GPU{}: CUDA did not start ({e}); using OpenCL", info.index)),
                 }
-                Ok(g)
-            });
-            match opened {
-                Ok(g) => return Ok(Card::Cuda(g)),
-                Err(e) => log(&format!("GPU{}: CUDA did not start ({e}); using OpenCL", info.index)),
             }
         }
     }

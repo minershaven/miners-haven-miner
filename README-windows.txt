@@ -1,5 +1,12 @@
-Miners Haven Miner 2.25  -  theminershaven.org
+Miners Haven Miner 2.28  -  theminershaven.org
 =============================================
+
+NEW IN 2.28
+  BitcoinIII (BC3) is about 50% faster on NVIDIA graphics cards: an RTX 5060 Ti now does about
+  835 kH/s (558 kH/s before). This is for RTX 20 / GTX 16 series cards and newer; older cards mine
+  at the same speed as before. Cards with 4 GB of memory or more use about 2 GB of it for lookup
+  tables, and smaller cards get smaller tables automatically. The card takes a few seconds longer
+  to get ready, and every share is still checked on the processor before it is sent.
 
 NEW IN 2.25
   BitcoinZ (BTCZ, Equihash 144,5 "Zhash") on NVIDIA graphics cards: an RTX 5060 Ti does about

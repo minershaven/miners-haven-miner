@@ -1,6 +1,6 @@
 [package]
 name = "mhminer"
-version = "2.27.1"
+version = "2.28.0"
 license = "GPL-3.0-only"
 edition = "2024"
 
