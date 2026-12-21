@@ -34,7 +34,7 @@ const INPUT: Color32 = Color32::from_rgb(0x05, 0x09, 0x16);
 const PLACEHOLDER: Color32 = Color32::from_rgb(0x4a, 0x58, 0x78);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
-const ALGOS: [(&str, engine::Algo, &str); 23] = [
+const ALGOS: [(&str, engine::Algo, &str); 24] = [
     ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (Monero, QRL)"),
     ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (Ravencoin, Neoxa)"),
     ("firopow", engine::Algo::FiroPow, "FiroPoW  -  GPU  (Firo)"),
@@ -58,6 +58,7 @@ const ALGOS: [(&str, engine::Algo, &str); 23] = [
     ("zhash", engine::Algo::Zhash, "Equihash 144,5 Zhash  -  NVIDIA GPU  (BitcoinZ)"),
     ("veil-progpow", engine::Algo::VeilProgPow, "ProgPoW  -  GPU  (Veil)"),
     ("emberpow", engine::Algo::EmberPow, "EmberPow  -  GPU  (Nember)"),
+    ("rx-q512", engine::Algo::RxQ512, "RandomX rx/q512  -  CPU  (Q512)"),
 ];
 
 /// Outfit Medium: labels, buttons, emphasis.
@@ -236,7 +237,7 @@ struct App {
 }
 
 /// Coin icons, 64x64 RGBA, from the website's img/coins.
-const COIN_ICONS: [(&str, &[u8]); 23] = [
+const COIN_ICONS: [(&str, &[u8]); 24] = [
     ("qrl", include_bytes!("../assets/coins/qrl.rgba")), ("qtc", include_bytes!("../assets/coins/qtc.rgba")),
     ("abrs", include_bytes!("../assets/coins/abrs.rgba")), ("fpow", include_bytes!("../assets/coins/fpow.rgba")),
     ("firo", include_bytes!("../assets/coins/firo.rgba")), ("evr", include_bytes!("../assets/coins/evr.rgba")),
@@ -249,6 +250,7 @@ const COIN_ICONS: [(&str, &[u8]); 23] = [
     ("slnt", include_bytes!("../assets/coins/slnt.rgba")), ("epic", include_bytes!("../assets/coins/epic.rgba")),
     ("btcz", include_bytes!("../assets/coins/btcz.rgba")), ("veil", include_bytes!("../assets/coins/veil.rgba")),
     ("nemb", include_bytes!("../assets/coins/nemb.rgba")),
+    ("q512", include_bytes!("../assets/coins/q512.rgba")),
 ];
 
 /// The icon for a coin id (both DigiByte algorithms share one).
@@ -450,6 +452,7 @@ fn wallet_warning(coin: &str, w: &str) -> Option<String> {
             Some("That doesn't look like an Epic Cash Epicbox address (52 characters starting with es, optionally followed by @domain).".into()),
         "slnt" if !(w.len() == 34 && w.starts_with('S')) => Some("That doesn't look like a SealNet address (they start with S).".into()),
         "nemb" if !(w.len() == 34 && w.starts_with('N')) => Some("That doesn't look like a Nember address (they start with N).".into()),
+        "q512" if !w.starts_with("q51") => Some("That doesn't look like a Q512 address (they start with q51).".into()),
         "mca" if !w.starts_with("mca1") => Some("That doesn't look like a Mercatura address (they start with mca1).".into()),
         "north" if !w.starts_with("north1") => Some("That doesn't look like a TrueNorth address (they start with north1).".into()),
         "bc3" if !(w.starts_with("bc1") || w.starts_with('1') || w.starts_with('3')) => Some("That doesn't look like a BitcoinIII address (they start with bc1, 1 or 3, like Bitcoin). Use an address from a BitcoinIII wallet, never an exchange's Bitcoin address.".into()),
@@ -929,7 +932,7 @@ impl App {
         ui.add_space(10.0);
         ui.checkbox(&mut self.s.start_on_open, "Start mining when the app opens");
         let large = !self.s.other();
-        let light = matches!(algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::EpicRandomX);
+        let light = matches!(algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::EpicRandomX | engine::Algo::RxQ512);
         if large || light {
             egui::CollapsingHeader::new(RichText::new("Advanced").color(SOFT))
                 .default_open(self.s.large || self.s.light)

@@ -21,6 +21,7 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | BitcoinZ (BTCZ) | Equihash 144,5 (Zhash) | NVIDIA GPU with 3 GB or more |
 | Veil (VEIL) | ProgPoW (Veil) | GPU with 4 GB or more |
 | Nember (NEMB) | EmberPow | GPU with 4 GB or more (fixed 2.5 GB DAG) |
+| Q512 (Q512) | RandomX (rx/q512) | CPU |
 | Firo (FIRO) | FiroPoW | GPU |
 | Zano (ZANO) | ProgPowZ | GPU |
 | QRL | RandomX | CPU |
@@ -66,7 +67,7 @@ mhminer --coin xbtc --wallet YOUR_XBTC_ADDRESS --worker rig1
 
 | Option | Meaning |
 | --- | --- |
-| `--coin X` | qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, btcz, veil, nemb, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
+| `--coin X` | qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, btcz, veil, nemb, q512, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
 | `--solo` | mine SOLO instead of PPLNS |
 | `--region X` | auto, us or eu (default auto) |
 | `--large` | high-difficulty port for big rigs and rentals |

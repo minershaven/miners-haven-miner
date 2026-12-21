@@ -56,6 +56,8 @@ pub enum Algo {
     VeilProgPow,
     /// Nember (NEMB): EmberPow, KawPoW with Nember's padding and seed chain and a fixed 2.5 GB DAG, graphics card
     EmberPow,
+    /// Q512 (Q512): RandomX with Q512's fixed key over its 121-byte block header, nonce at 80 ("rx/q512"), CPU
+    RxQ512,
 }
 
 impl Algo {
@@ -84,6 +86,7 @@ impl Algo {
             Algo::Zhash => "Equihash 144,5 (Zhash)",
             Algo::VeilProgPow => "ProgPoW (Veil)",
             Algo::EmberPow => "EmberPow",
+            Algo::RxQ512 => "RandomX (Q512)",
         }
     }
     /// GPU only (no CPU mining)
@@ -141,6 +144,7 @@ pub const COINS: &[Coin] = &[
     // Veil runs on the EU server only for now
     Coin { id: "veil", symbol: "VEIL", name: "Veil", algo: Algo::VeilProgPow, port: 3851, us: false, mh: true },
     Coin { id: "nemb", symbol: "NEMB", name: "Nember", algo: Algo::EmberPow, port: 3891, us: true, mh: true },
+    Coin { id: "q512", symbol: "Q512", name: "Q512", algo: Algo::RxQ512, port: 3911, us: true, mh: true },
 ];
 
 /// The login for `wallet` and a worker name. Epic Cash logins are Epicbox addresses that may carry
@@ -435,7 +439,7 @@ impl Engine {
         let route = crate::fee::Route::new(&cfg);
         log(&crate::fee::notice(&cfg));
         let backend = match cfg.algo {
-            Algo::RandomX => crate::rxminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::RandomX | Algo::RxQ512 => crate::rxminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::QPow => crate::qtcminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash | Algo::EpicProgPow | Algo::VeilProgPow | Algo::EmberPow => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Pearl => crate::pearlminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
@@ -546,7 +550,7 @@ mod port_tests {
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
             ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711),
-            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891)];
+            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891), ("q512", 3911)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }

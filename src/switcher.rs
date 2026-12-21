@@ -162,7 +162,7 @@ impl Device {
     fn can(&self, algo: Algo, pearl_cards: &[usize]) -> bool {
         match self {
             // QPoW and Pearl run on the processor too, but far slower than on a card: kept for cards
-            Device::Cpu { .. } => matches!(algo, Algo::RandomX | Algo::RandomNorth | Algo::VerusHash | Algo::Bc3Hash | Algo::MercaHash),
+            Device::Cpu { .. } => matches!(algo, Algo::RandomX | Algo::RxQ512 | Algo::RandomNorth | Algo::VerusHash | Algo::Bc3Hash | Algo::MercaHash),
             Device::Gpu { index, .. } => match algo {
                 Algo::Pearl => pearl_cards.contains(index),
                 // EXCC is not part of profit switching (its speed is in solutions, not hashes)
@@ -223,6 +223,7 @@ fn run_bench(dev: &Device, algo: Algo, light: bool, log: &Log) -> f64 {
     let quiet: Log = Arc::new(|_: &str| {});
     match (dev, algo) {
         (Device::Cpu { threads }, Algo::RandomX) => crate::rxminer::bench(*threads, light, secs, quiet),
+        (Device::Cpu { threads }, Algo::RxQ512) => crate::rxminer::bench_algo(Algo::RxQ512, *threads, light, secs, quiet),
         (Device::Cpu { threads }, Algo::RandomNorth) => crate::northminer::bench(*threads, light, secs, quiet),
         (Device::Cpu { threads }, Algo::VerusHash) => crate::verusminer::bench(*threads, secs, quiet),
         (Device::Cpu { threads }, Algo::Bc3Hash) => crate::bc3miner::bench(*threads, secs, quiet),

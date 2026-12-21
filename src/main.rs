@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), nemb (Nember, EmberPow), firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), nemb (Nember, EmberPow), q512 (Q512, processor), firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
@@ -153,9 +153,9 @@ fn main() {
 
     if let Some(secs) = args.bench {
         match coin.algo {
-            engine::Algo::RandomX | engine::Algo::EpicRandomX => {
+            engine::Algo::RandomX | engine::Algo::EpicRandomX | engine::Algo::RxQ512 => {
                 println!(" {}", hp.describe());
-                let rate = rxminer::bench(threads, args.light, secs, log);
+                let rate = rxminer::bench_algo(if coin.algo == engine::Algo::RxQ512 { coin.algo } else { engine::Algo::RandomX }, threads, args.light, secs, log);
                 println!(" benchmark RandomX: {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
             }
             engine::Algo::Bc3Hash => {
@@ -256,7 +256,7 @@ fn main() {
 
     println!(" coin      {} - {}  ({})", coin.symbol, coin.algo.name(), if args.solo { "SOLO" } else { "PPLNS" });
     println!(" pool      {}", pools.join(", "));
-    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::EpicRandomX) {
+    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::EpicRandomX | engine::Algo::RxQ512) {
         println!(" threads   {threads} of {cores} cores, {} mode", if args.light { "light (256 MB)" } else { "fast (2 GB)" });
         println!(" cpu       JIT {}  AES {}", yes(cpu & rx::FLAG_JIT != 0), yes(cpu & rx::FLAG_HARD_AES != 0));
         println!(" memory    {}", hp.describe());
