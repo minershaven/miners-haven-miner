@@ -165,3 +165,38 @@ mod win {
 
 #[cfg(windows)]
 pub use win::{is_admin, relaunch_as_admin, setup};
+
+/// Held across "check, then allocate" so the miner's own threads cannot take the pages one of
+/// them was just told are free.
+pub static LARGE_PAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Can Windows hand out `bytes` of large-page memory right now?
+///
+/// RandomX tells a failed large-page allocation apart by throwing a C++ exception that its own C API
+/// catches. In this Windows build the C++ unwinder cannot see through the Rust frames, so that
+/// exception aborts the whole program instead of being caught (seen Dec 20 2026 when a VM's 2 MB
+/// scratchpad found no large pages left). So the miner asks Windows first, with the same kind of
+/// allocation, and only lets RandomX try large pages when it will get them. On other systems RandomX
+/// handles the fallback itself.
+#[cfg(windows)]
+pub fn large_pages_free(bytes: usize) -> bool {
+    use windows_sys::Win32::System::Memory::{GetLargePageMinimum, VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_LARGE_PAGES, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
+    unsafe {
+        let page = GetLargePageMinimum();
+        if page == 0 {
+            return false;
+        }
+        let size = bytes.div_ceil(page) * page;
+        let p = VirtualAlloc(std::ptr::null(), size, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
+        if p.is_null() {
+            return false;
+        }
+        VirtualFree(p, 0, MEM_RELEASE);
+        true
+    }
+}
+
+#[cfg(not(windows))]
+pub fn large_pages_free(_bytes: usize) -> bool {
+    true
+}

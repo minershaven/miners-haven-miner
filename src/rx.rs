@@ -47,8 +47,10 @@ unsafe impl Sync for Cache {}
 
 impl Cache {
     pub fn new(flags: u32, seed: &[u8]) -> Option<Cache> {
-        let mut large_pages = true;
-        let mut ptr = unsafe { randomx_alloc_cache(flags | FLAG_LARGE_PAGES) };
+        let lp_guard = crate::hugepages::LARGE_PAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut large_pages = crate::hugepages::large_pages_free(256 << 20);
+        let mut ptr = if large_pages { unsafe { randomx_alloc_cache(flags | FLAG_LARGE_PAGES) } } else { std::ptr::null_mut() };
+        drop(lp_guard);
         if ptr.is_null() {
             large_pages = false;
             ptr = unsafe { randomx_alloc_cache(flags) };
@@ -77,8 +79,10 @@ unsafe impl Sync for Dataset {}
 
 impl Dataset {
     pub fn new(cache: &Cache, init_threads: usize) -> Option<Dataset> {
-        let mut large_pages = true;
-        let mut ptr = unsafe { randomx_alloc_dataset(FLAG_LARGE_PAGES) };
+        let lp_guard = crate::hugepages::LARGE_PAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut large_pages = crate::hugepages::large_pages_free((unsafe { randomx_dataset_item_count() } as usize) * 64);
+        let mut ptr = if large_pages { unsafe { randomx_alloc_dataset(FLAG_LARGE_PAGES) } } else { std::ptr::null_mut() };
+        drop(lp_guard);
         if ptr.is_null() {
             large_pages = false;
             ptr = unsafe { randomx_alloc_dataset(0) };
@@ -133,7 +137,10 @@ impl Vm {
             Some(ds) => (flags | FLAG_FULL_MEM, std::ptr::null_mut(), ds.ptr),
             None => (flags, seed.cache.ptr, std::ptr::null_mut()),
         };
-        let mut ptr = unsafe { randomx_create_vm(vm_flags | FLAG_LARGE_PAGES, cache, dataset) };
+        // the scratchpad (2 MB) and program buffers: large pages only when Windows has them free
+        let lp_guard = crate::hugepages::LARGE_PAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ptr = if crate::hugepages::large_pages_free((2 << 20) + (256 << 10)) { unsafe { randomx_create_vm(vm_flags | FLAG_LARGE_PAGES, cache, dataset) } } else { std::ptr::null_mut() };
+        drop(lp_guard);
         if ptr.is_null() {
             ptr = unsafe { randomx_create_vm(vm_flags, cache, dataset) };
         }

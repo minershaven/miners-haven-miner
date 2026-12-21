@@ -33,7 +33,7 @@ webpki-roots = "1"
 [target."cfg(windows)".dependencies]
 # CPU temperature from LibreHardwareMonitor / OpenHardwareMonitor when one of them is running
 wmi = { version = "0.18", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authentication_Identity", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Performance"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authentication_Identity", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Performance", "Win32_System_Memory"] }
 
 [lib]
 name = "mhminer"
