@@ -1,5 +1,11 @@
-Miners Haven Miner 2.28  -  theminershaven.org
+Miners Haven Miner 2.29  -  theminershaven.org
 =============================================
+
+NEW IN 2.29
+  Qubitcoin (qhash) on your graphics card: an RTX 5060 Ti does about 570 MH/s. Pick "Qubitcoin"
+  in the app or use --coin qbtc, and log in with your Qubitcoin address (bc1...). This is the coin
+  exchanges list as QTC; the miner and the pool call it QBTC because Quantus already uses QTC
+  here. Every share is checked on the processor before it is sent.
 
 NEW IN 2.28
   BitcoinIII (BC3) is about 50% faster on NVIDIA graphics cards: an RTX 5060 Ti now does about
