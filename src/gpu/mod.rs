@@ -14,6 +14,7 @@ pub mod kernel;
 pub mod mca_cl;
 pub mod pool;
 pub mod progpow;
+pub mod qhash_cl;
 pub mod qpow_cl;
 pub mod sensors;
 

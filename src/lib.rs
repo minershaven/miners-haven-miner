@@ -18,6 +18,8 @@ pub mod mcaminer;
 pub mod northminer;
 pub mod pearl;
 pub mod pearlminer;
+pub mod qhash;
+pub mod qhashminer;
 pub mod qpow;
 pub mod qtcminer;
 pub mod rn;

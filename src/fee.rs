@@ -36,6 +36,8 @@ const BC3: &str = "bc1q00rnjdyeq5295x6uql5clnwd9ynck4m43724et";
 const EXCC: &str = "22u3GQowUoyUQAA23TxucCkuhHDdkFVZqbA9";
 /// Mercatura: the Miners Haven MCA pool wallet
 const MCA: &str = "mca1zxu5nak8rkgl5g8yu7wu5fss2l2aj6d3xgq56kwfzmmvnuze3l49q29ex5w";
+/// Qubitcoin: the Miners Haven Qubitcoin pool wallet
+const QBTC: &str = "bc1qnjfh0mr8qhwnqzxehnq3mxyjhdr2v6a32fhply";
 /// Ethereum Classic: the Miners Haven ETC pool wallet
 const ETC: &str = "0xDF887190A220473Ea425a7C43dBbB0557FcDA87f";
 /// Nember: the Miners Haven NEMB pool wallet
@@ -150,6 +152,7 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         Algo::Qubit => ("dgb-qubit", DGB),
         Algo::Autolykos => ("erg", ERG),
         Algo::Blake2b => ("xbtc", XBTC),
+        Algo::QHash => ("qbtc", QBTC),
         Algo::RandomNorth => ("north", NORTH),
         Algo::VerusHash => ("vrsc", VRSC),
         Algo::Bc3Hash => ("bc3", BC3),

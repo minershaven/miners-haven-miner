@@ -79,6 +79,7 @@ COINS
   On your graphics card (GPU): VEIL (Veil, ProgPoW) - needs 4 GB of graphics memory or more; EU server only
   On your graphics card (GPU): NEMB (Nember, EmberPow) - the DAG stays at 2.5 GB, so 4 GB cards work
   On your processor (CPU): Q512 (RandomX rx/q512) - same 2 GB of RAM as other RandomX coins
+  On your graphics card (GPU): QBTC (Qubitcoin, qhash) - the coin exchanges list as QTC; log in with its bc1... address
   On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  SLNT (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
   On your graphics card (GPU): EVR (Evrmore, EvrProgPoW) - needs 6 GB of graphics memory or more
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more
@@ -135,7 +136,7 @@ COMMAND LINE (mhminer.exe)
   Options:
     --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
                   --exchange ticker:address
-    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, btcz, veil, nemb, q512, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
+    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, btcz, veil, nemb, q512, qbtc, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals

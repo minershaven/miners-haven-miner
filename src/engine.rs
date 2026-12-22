@@ -58,6 +58,8 @@ pub enum Algo {
     EmberPow,
     /// Q512 (Q512): RandomX with Q512's fixed key over its 121-byte block header, nonce at 80 ("rx/q512"), CPU
     RxQ512,
+    /// Qubitcoin (QTC on exchanges; QBTC here, Quantus already has QTC): qhash over Bitcoin-style stratum, graphics card
+    QHash,
 }
 
 impl Algo {
@@ -87,11 +89,12 @@ impl Algo {
             Algo::VeilProgPow => "ProgPoW (Veil)",
             Algo::EmberPow => "EmberPow",
             Algo::RxQ512 => "RandomX (Q512)",
+            Algo::QHash => "qhash",
         }
     }
     /// GPU only (no CPU mining)
     pub fn gpu(self) -> bool {
-        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::EpicProgPow | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Etchash | Algo::Zhash | Algo::VeilProgPow | Algo::EmberPow)
+        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::EpicProgPow | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Etchash | Algo::Zhash | Algo::VeilProgPow | Algo::EmberPow | Algo::QHash)
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
@@ -145,6 +148,7 @@ pub const COINS: &[Coin] = &[
     Coin { id: "veil", symbol: "VEIL", name: "Veil", algo: Algo::VeilProgPow, port: 3851, us: false, mh: true },
     Coin { id: "nemb", symbol: "NEMB", name: "Nember", algo: Algo::EmberPow, port: 3891, us: true, mh: true },
     Coin { id: "q512", symbol: "Q512", name: "Q512", algo: Algo::RxQ512, port: 3911, us: true, mh: true },
+    Coin { id: "qbtc", symbol: "QBTC", name: "Qubitcoin", algo: Algo::QHash, port: 3951, us: true, mh: true },
 ];
 
 /// The login for `wallet` and a worker name. Epic Cash logins are Epicbox addresses that may carry
@@ -446,6 +450,7 @@ impl Engine {
             Algo::Skein | Algo::Qubit => crate::dgbminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Autolykos => crate::ergominer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Blake2b => crate::blake2bminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::QHash => crate::qhashminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::RandomNorth => crate::northminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::VerusHash => crate::verusminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Bc3Hash => crate::bc3miner::start(&cfg, route.clone(), stats.clone(), log.clone()),
@@ -550,7 +555,7 @@ mod port_tests {
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
             ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711),
-            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891), ("q512", 3911)];
+            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891), ("q512", 3911), ("qbtc", 3951)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }
