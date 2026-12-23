@@ -53,6 +53,9 @@ pub struct GpuJob {
     pub target: [u8; 32],
     /// bytes every nonce must start with (the pool's extranonce), may be empty
     pub nonce_prefix: Vec<u8>,
+    /// Not to be mined: the next block belongs to another algorithm (Epic Cash). The cards keep their DAG
+    /// and wait for the next job. Carries the name of that algorithm for the status line.
+    pub wait: Option<&'static str>,
 }
 
 impl GpuJob {
@@ -111,7 +114,7 @@ pub fn epic_job(v: &Value) -> Option<GpuJob> {
     let mut target = [0u8; 32];
     j.target().to_big_endian(&mut target);
     Some(GpuJob { id: j.id.to_string(), header, seed: super::progpow::seed_hash(j.height / super::progpow::PROGPOW_EPIC.epoch_length),
-        height: j.height, target, nonce_prefix: vec![] })
+        height: j.height, target, nonce_prefix: vec![], wait: if j.turn_of("progpow") { None } else { Some(j.turn_name()) } })
 }
 
 impl PoolClient {
@@ -299,7 +302,7 @@ impl PoolClient {
                             continue;
                         };
                         let job = GpuJob { id: p[0].as_str().map(String::from).unwrap_or_else(|| p[0].to_string()), header: h, seed: sd,
-                            height: 0, target, nonce_prefix: prefix.clone() };
+                            height: 0, target, nonce_prefix: prefix.clone(), wait: None };
                         let _ = tx.send(PoolMsg::Job(job));
                     }
                     (Proto::EthStratum, "mining.set_extranonce") => {
@@ -343,7 +346,7 @@ impl PoolClient {
                             target = t;
                         }
                         let job = GpuJob { id: p[0].as_str().map(String::from).unwrap_or_else(|| p[0].to_string()), header: h, seed: sd,
-                            height: p.get(5).map(num).unwrap_or(0), target, nonce_prefix: prefix.clone() };
+                            height: p.get(5).map(num).unwrap_or(0), target, nonce_prefix: prefix.clone(), wait: None };
                         let _ = tx.send(PoolMsg::Job(job));
                     }
                     (Proto::Stratum, _) if id == 2 => {
@@ -382,7 +385,7 @@ impl PoolClient {
                         ) else {
                             continue;
                         };
-                        let job = GpuJob { id: r[0].as_str().unwrap_or("").to_string(), header: h, seed: sd, height: r.get(3).map(num).unwrap_or(0), target: t, nonce_prefix: vec![] };
+                        let job = GpuJob { id: r[0].as_str().unwrap_or("").to_string(), header: h, seed: sd, height: r.get(3).map(num).unwrap_or(0), target: t, nonce_prefix: vec![], wait: None };
                         let _ = tx.send(PoolMsg::Job(job));
                     }
                     (Proto::EthProxy, _) if id == 1 => {
@@ -443,7 +446,7 @@ mod tests {
         let t = eth_target(0.5);
         assert_eq!(t[3], 2);
         // matches GpuJob::difficulty
-        let job = GpuJob { id: "1".into(), header: [0; 32], seed: [0; 32], height: 0, target: eth_target(8.0), nonce_prefix: vec![] };
+        let job = GpuJob { id: "1".into(), header: [0; 32], seed: [0; 32], height: 0, target: eth_target(8.0), nonce_prefix: vec![], wait: None };
         assert!((job.difficulty(false) - 8.0).abs() < 1e-6);
     }
 }

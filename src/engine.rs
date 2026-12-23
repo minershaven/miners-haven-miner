@@ -49,6 +49,9 @@ pub enum Algo {
     EpicRandomX,
     /// Epic Cash (EPIC), graphics card side: ProgPoW 0.9.2 (Parity's version) over Epic's stratum
     EpicProgPow,
+    /// Epic Cash on both: the processor mines the RandomX blocks and the graphics cards the ProgPoW blocks,
+    /// each waiting while the block belongs to the other (see epicboth.rs)
+    EpicBoth,
     /// BitcoinZ (BTCZ): Equihash (144,5) with the "BitcoinZ" personalization ("Zhash") over
     /// Zcash-style stratum, NVIDIA cards
     Zhash,
@@ -85,6 +88,7 @@ impl Algo {
             Algo::Yespower => "Yespower",
             Algo::EpicRandomX => "RandomX (Epic)",
             Algo::EpicProgPow => "ProgPoW (Epic)",
+            Algo::EpicBoth => "RandomX + ProgPoW (Epic)",
             Algo::Zhash => "Equihash 144,5 (Zhash)",
             Algo::VeilProgPow => "ProgPoW (Veil)",
             Algo::EmberPow => "EmberPow",
@@ -98,7 +102,7 @@ impl Algo {
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
-        self.gpu() || self == Algo::QPow || self == Algo::Pearl || self == Algo::Bc3Hash || self == Algo::MercaHash
+        self.gpu() || self == Algo::QPow || self == Algo::Pearl || self == Algo::Bc3Hash || self == Algo::MercaHash || self == Algo::EpicBoth
     }
 }
 
@@ -143,6 +147,8 @@ pub const COINS: &[Coin] = &[
     // Epic Cash mines with two algorithms too: RandomX on processors, ProgPoW on graphics cards (EU server only)
     Coin { id: "epic", symbol: "EPIC", name: "Epic Cash (RandomX)", algo: Algo::EpicRandomX, port: 3791, us: false, mh: true },
     Coin { id: "epic-progpow", symbol: "EPIC", name: "Epic Cash (ProgPoW)", algo: Algo::EpicProgPow, port: 3811, us: false, mh: true },
+    // both of the above in one: the processor and the cards take turns, block by block
+    Coin { id: "epic-both", symbol: "EPIC", name: "Epic Cash (CPU + GPU)", algo: Algo::EpicBoth, port: 3791, us: false, mh: true },
     Coin { id: "btcz", symbol: "BTCZ", name: "BitcoinZ", algo: Algo::Zhash, port: 3671, us: true, mh: true },
     // Veil runs on the EU server only for now
     Coin { id: "veil", symbol: "VEIL", name: "Veil", algo: Algo::VeilProgPow, port: 3851, us: false, mh: true },
@@ -157,7 +163,7 @@ pub const COINS: &[Coin] = &[
 pub fn worker_login(algo: Algo, wallet: &str, worker: &str) -> String {
     if worker.is_empty() {
         wallet.to_string()
-    } else if matches!(algo, Algo::EpicRandomX | Algo::EpicProgPow) && wallet.contains('@') {
+    } else if matches!(algo, Algo::EpicRandomX | Algo::EpicProgPow | Algo::EpicBoth) && wallet.contains('@') {
         format!("{wallet}#{worker}")
     } else {
         format!("{wallet}.{worker}")
@@ -268,7 +274,7 @@ pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: 
 pub fn pool_id(coin_id: &str, solo: bool) -> String {
     let c = coin(coin_id).map(|c| c.id).unwrap_or(coin_id);
     // the pool names on the site differ from a few of the miner's coin ids
-    let c = match c { "prl" => "pearl", "erg" => "ergo", "north" => "truenorth", "epic" => "epic-randomx", other => other };
+    let c = match c { "prl" => "pearl", "erg" => "ergo", "north" => "truenorth", "epic" | "epic-both" => "epic-randomx", other => other };
     format!("{c}-{}", if solo { "solo" } else { "pplns" })
 }
 
@@ -458,6 +464,7 @@ impl Engine {
             Algo::Yespower => crate::yespowerminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::EpicRandomX => crate::epicminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::EpicBoth => crate::epicboth::start(&cfg, stats.clone(), log.clone()),
             Algo::Zhash => crate::btczminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
@@ -564,7 +571,8 @@ mod port_tests {
     #[test]
     fn no_two_pools_share_a_port() {
         let mut seen = std::collections::HashMap::new();
-        for c in COINS.iter().filter(|c| c.mh) {
+        // "epic-both" is the two Epic entries together and uses their ports
+        for c in COINS.iter().filter(|c| c.mh && c.algo != Algo::EpicBoth) {
             for p in [c.port, c.port + 1, c.port + 10, c.port + 11] {
                 if let Some(other) = seen.insert(p, c.id) {
                     panic!("port {p} used by both {other} and {}", c.id);

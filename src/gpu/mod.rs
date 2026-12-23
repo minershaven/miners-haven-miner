@@ -168,7 +168,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
             while !sh.stop.load(Ordering::SeqCst) {
                 match rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(PoolMsg::Job(job)) => {
-                        let same = sh.job.read().unwrap().as_ref().map(|j| j.id == job.id && j.header == job.header && j.target == job.target).unwrap_or(false);
+                        let same = sh.job.read().unwrap().as_ref().map(|j| j.id == job.id && j.header == job.header && j.target == job.target && j.wait == job.wait).unwrap_or(false);
                         // a pool re-sends the same work with a new target when it changes our share difficulty
                         if same {
                             continue;
@@ -279,6 +279,15 @@ fn gpu_worker(i: usize, info: GpuInfo, sh: Arc<Shared>, st: Arc<Stats>, log: Log
         if let Err(e) = ready {
             log(&format!("{name}: kernel build failed: {e}"));
             std::thread::sleep(Duration::from_secs(30));
+            continue;
+        }
+        if let Some(other) = job.wait {
+            // Epic Cash: this block belongs to another algorithm. The DAG and the kernel stay loaded.
+            st.set_status(&format!("waiting for a ProgPoW block ({other} block now)"));
+            *sh.rates[i].lock().unwrap() = 0.0;
+            while sh.job_gen.load(Ordering::Relaxed) == seen && !sh.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             continue;
         }
         st.set_status("mining");

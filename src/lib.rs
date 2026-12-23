@@ -6,6 +6,7 @@ pub mod cputemp;
 pub mod cuda;
 pub mod dgbminer;
 pub mod engine;
+pub mod epicboth;
 pub mod epicminer;
 pub mod erx;
 pub mod ergominer;

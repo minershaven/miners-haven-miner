@@ -260,7 +260,7 @@ fn main() {
 
     println!(" coin      {} - {}  ({})", coin.symbol, coin.algo.name(), if args.solo { "SOLO" } else { "PPLNS" });
     println!(" pool      {}", pools.join(", "));
-    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::EpicRandomX | engine::Algo::RxQ512) {
+    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::EpicRandomX | engine::Algo::EpicBoth | engine::Algo::RxQ512) {
         println!(" threads   {threads} of {cores} cores, {} mode", if args.light { "light (256 MB)" } else { "fast (2 GB)" });
         println!(" cpu       JIT {}  AES {}", yes(cpu & rx::FLAG_JIT != 0), yes(cpu & rx::FLAG_HARD_AES != 0));
         println!(" memory    {}", hp.describe());

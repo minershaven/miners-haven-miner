@@ -25,6 +25,9 @@ pub struct EpicJob {
     pub difficulty: u64,
     /// RandomX seed for this height (unused for ProgPoW)
     pub seed: [u8; 32],
+    /// The algorithm the next block must be mined with ("randomx", "progpow" or "cuckoo"); empty when the pool
+    /// does not say. Epic gives every block to one algorithm, so the others cannot find it.
+    pub algorithm: String,
 }
 
 impl EpicJob {
@@ -50,7 +53,24 @@ impl EpicJob {
                 }
             }
         }
-        Ok(EpicJob { id, height, pre_pow, difficulty, seed })
+        let algorithm = v.get("algorithm").and_then(|a| a.as_str()).unwrap_or("").to_ascii_lowercase();
+        Ok(EpicJob { id, height, pre_pow, difficulty, seed, algorithm })
+    }
+
+    /// Whether the next block can be mined with `algo`. A pool that does not name the algorithm gets work
+    /// all the time, as before.
+    pub fn turn_of(&self, algo: &str) -> bool {
+        self.algorithm.is_empty() || self.algorithm == algo
+    }
+
+    /// The algorithm of the next block as shown to the user.
+    pub fn turn_name(&self) -> &'static str {
+        match self.algorithm.as_str() {
+            "randomx" => "RandomX",
+            "progpow" => "ProgPoW",
+            "cuckoo" => "Cuckoo",
+            _ => "another algorithm",
+        }
     }
 
     /// Largest hash (big-endian) that still meets the share difficulty.
@@ -82,9 +102,14 @@ struct Shared {
     job_gen: AtomicU64,
     seed: RwLock<Option<Arc<rx::Seed>>>,
     building: AtomicBool,
+    /// the next block belongs to another algorithm: no work until a RandomX block comes
+    waiting: AtomicBool,
     stop: Arc<AtomicBool>,
     hashes: Vec<AtomicU64>,
 }
+
+/// Status while the next block is not a RandomX block.
+pub const WAITING: &str = "waiting for a RandomX block";
 
 impl Shared {
     fn total(&self) -> u64 {
@@ -118,6 +143,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
         job_gen: AtomicU64::new(0),
         seed: RwLock::new(None),
         building: AtomicBool::new(false),
+        waiting: AtomicBool::new(false),
         stop: Arc::new(AtomicBool::new(false)),
         hashes: (0..threads).map(|_| AtomicU64::new(0)).collect(),
     });
@@ -150,6 +176,8 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
     {
         let (sh, st, lg, light) = (shared.clone(), stats.clone(), log.clone(), cfg.light);
         handles.push(std::thread::spawn(move || {
+            let turn = AtomicBool::new(true);
+            let mut last_wait = 0u64;
             while !sh.stop.load(Ordering::SeqCst) {
                 match ev_rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(Event::NewJob(v)) => {
@@ -159,16 +187,25 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
                         };
                         st.height.store(job.height, Ordering::Relaxed);
                         st.difficulty.store(job.difficulty, Ordering::Relaxed);
-                        lg(&format!("new job  height {}  diff {}", job.height, job.difficulty));
+                        let ours = job.turn_of("randomx");
+                        if ours {
+                            lg(&format!("new job  height {}  diff {}", job.height, job.difficulty));
+                        } else if turn.swap(false, Ordering::SeqCst) || last_wait != job.height {
+                            lg(&format!("block {} is a {} block: the processor waits for the next RandomX block", job.height, job.turn_name()));
+                        }
+                        last_wait = job.height;
+                        turn.store(ours, Ordering::SeqCst);
                         let need_seed = sh.seed.read().unwrap().as_ref().map(|s| s.seed != job.seed).unwrap_or(true);
                         if need_seed && !sh.building.swap(true, Ordering::SeqCst) {
                             st.set_status("preparing RandomX dataset");
                             let (sh2, st2, lg2, seed) = (sh.clone(), st.clone(), lg.clone(), job.seed.to_vec());
                             std::thread::spawn(move || build_seed(sh2, st2, seed, flags, light, threads, lg2));
                         } else if !sh.building.load(Ordering::SeqCst) {
-                            st.set_status("mining");
+                            st.set_status(if ours { "mining" } else { WAITING });
                         }
-                        *sh.job.write().unwrap() = Some(Arc::new(job));
+                        // the seed is prepared either way, so the first hash of our next block starts at once
+                        sh.waiting.store(!ours, Ordering::SeqCst);
+                        *sh.job.write().unwrap() = if ours { Some(Arc::new(job)) } else { None };
                         sh.job_gen.fetch_add(1, Ordering::SeqCst);
                     }
                     Ok(other) => st.pool_event(other, &lg),
@@ -208,7 +245,7 @@ fn build_seed(sh: Arc<Shared>, st: Arc<Stats>, seed: Vec<u8>, flags: u32, light:
     if !sh.stop.load(Ordering::SeqCst) {
         *sh.seed.write().unwrap() = Some(Arc::new(rx::Seed { seed, cache, dataset }));
         st.huge_pages.store(huge, Ordering::SeqCst);
-        st.set_status("mining");
+        st.set_status(if sh.waiting.load(Ordering::SeqCst) { WAITING } else { "mining" });
     }
     sh.building.store(false, Ordering::SeqCst);
 }
@@ -222,7 +259,7 @@ fn worker(tid: usize, threads: usize, base: u64, flags: u32, sh: Arc<Shared>, sh
     while !sh.stop.load(Ordering::Relaxed) {
         let seen = sh.job_gen.load(Ordering::SeqCst);
         let Some(job) = sh.job.read().unwrap().clone() else {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(if sh.waiting.load(Ordering::Relaxed) { 20 } else { 200 }));
             continue;
         };
         let seed = match sh.seed.read().unwrap().clone() {
@@ -303,6 +340,29 @@ mod tests {
         assert_eq!(EpicJob::parse(&v, "progpow").unwrap().difficulty, 200000);
     }
 
+    /// Epic gives each block to one algorithm: a job says which, and the others wait.
+    #[test]
+    fn knows_whose_block_it_is() {
+        let v: Value = serde_json::from_str(JOB).unwrap();
+        let j = EpicJob::parse(&v, "randomx").unwrap();
+        assert_eq!(j.algorithm, "randomx");
+        assert!(j.turn_of("randomx") && !j.turn_of("progpow"));
+        let mut p = v.clone();
+        p["algorithm"] = json!("ProgPow");
+        let j = EpicJob::parse(&p, "progpow").unwrap();
+        assert!(j.turn_of("progpow") && !j.turn_of("randomx"));
+        assert_eq!(j.turn_name(), "ProgPoW");
+        assert!(crate::gpu::pool::epic_job(&p).unwrap().wait.is_none());
+        assert_eq!(crate::gpu::pool::epic_job(&v).unwrap().wait, Some("RandomX"));
+        p["algorithm"] = json!("cuckoo");
+        let j = EpicJob::parse(&p, "randomx").unwrap();
+        assert!(!j.turn_of("randomx") && !j.turn_of("progpow"));
+        // a pool that does not name the algorithm: mine all the time, as before
+        p.as_object_mut().unwrap().remove("algorithm");
+        let j = EpicJob::parse(&p, "randomx").unwrap();
+        assert!(j.turn_of("randomx") && j.turn_of("progpow"));
+    }
+
     #[test]
     fn target_matches_share_value() {
         let v: Value = serde_json::from_str(JOB).unwrap();
@@ -317,7 +377,7 @@ mod tests {
 
     #[test]
     fn submit_format() {
-        let j = EpicJob { id: 7, height: 100, pre_pow: vec![], difficulty: 1, seed: [0; 32] };
+        let j = EpicJob { id: 7, height: 100, pre_pow: vec![], difficulty: 1, seed: [0; 32], algorithm: String::new() };
         let p = submit_params(&j, 42, "RandomX", &[1u8; 32]);
         assert_eq!(p["pow"]["RandomX"].as_array().unwrap().len(), 32);
         assert_eq!((p["job_id"].as_u64(), p["nonce"].as_u64(), p["height"].as_u64()), (Some(7), Some(42), Some(100)));
