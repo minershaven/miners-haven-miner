@@ -1,5 +1,14 @@
-Miners Haven Miner 2.29  -  theminershaven.org
+Miners Haven Miner 2.30  -  theminershaven.org
 =============================================
+
+NEW IN 2.30
+  Epic Cash on the processor and the graphics cards together. Epic blocks take turns between
+  RandomX (processor) and ProgPoW (graphics card), and only the right hardware can find each
+  block. Pick "Epic Cash (CPU + GPU)" in the app or use --coin epic-both (START-EPIC-BOTH.bat):
+  the processor mines the RandomX blocks, the cards mine the ProgPoW blocks, and each one rests
+  while the block belongs to the other. One Epicbox address for both. The single modes (epic,
+  epic-progpow) now also rest during the other algorithm's blocks, because that work could
+  never find a block.
 
 NEW IN 2.29
   Qubitcoin (qhash) on your graphics card: an RTX 5060 Ti does about 570 MH/s. Pick "Qubitcoin"
@@ -78,6 +87,7 @@ NEW IN 2.14
 COINS
   On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   VRSC (Verus, VerusHash 2.3)
   Epic Cash (EPIC):           processor: epic (Epic's RandomX)   graphics card: epic-progpow (ProgPoW)
+                              both, taking turns block by block: epic-both
                               Wallet: your Epicbox address (es..., optionally @domain). EU server only.
   On your graphics card (GPU): BC3 (BitcoinIII, BC3Hash) - also runs on the processor
   On your NVIDIA graphics card: EXCC (ExchangeCoin, Equihash 144,5) - needs 3 GB of graphics memory or more
@@ -142,7 +152,7 @@ COMMAND LINE (mhminer.exe)
   Options:
     --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
                   --exchange ticker:address
-    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, btcz, veil, nemb, q512, qbtc, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
+    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, epic-both, btcz, veil, nemb, q512, qbtc, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals

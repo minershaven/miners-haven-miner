@@ -17,7 +17,7 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | ABRS | KawPoW | GPU |
 | FiloPOW (FPOW) | KawPoW | GPU |
 | SealNet (SLNT) | KawPoW | GPU |
-| Epic Cash (EPIC) | ProgPoW (Epic) as `epic-progpow`, RandomX (Epic) as `epic` | GPU / CPU |
+| Epic Cash (EPIC) | ProgPoW (Epic) as `epic-progpow`, RandomX (Epic) as `epic`, both taking turns as `epic-both` | GPU / CPU |
 | BitcoinZ (BTCZ) | Equihash 144,5 (Zhash) | NVIDIA GPU with 3 GB or more |
 | Veil (VEIL) | ProgPoW (Veil) | GPU with 4 GB or more |
 | Nember (NEMB) | EmberPow | GPU with 4 GB or more (fixed 2.5 GB DAG) |
@@ -33,7 +33,7 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | Mercatura (MCA) | MercaHash V2 | GPU (16 MB of graphics memory per hash in flight) and CPU |
 
 The Veil pool runs on the EU server only for now.
-Epic Cash wallets are Epicbox addresses (52 characters starting with `es`, optionally `@domain`); the Epic pools run on the EU server only.
+Epic Cash wallets are Epicbox addresses (52 characters starting with `es`, optionally `@domain`); the Epic pools run on the EU server only. Epic blocks take turns between RandomX and ProgPoW; `epic-both` mines each block with the hardware that can find it, and the single modes rest during the other algorithm's blocks.
 
 DigiByte Skein and Qubit (GPU) are still in the miner for other pools; Miners Haven no longer runs those two pools.
 
@@ -68,7 +68,7 @@ mhminer --coin xbtc --wallet YOUR_XBTC_ADDRESS --worker rig1
 
 | Option | Meaning |
 | --- | --- |
-| `--coin X` | qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, btcz, veil, nemb, q512, qbtc, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
+| `--coin X` | qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, epic-both, btcz, veil, nemb, q512, qbtc, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
 | `--solo` | mine SOLO instead of PPLNS |
 | `--region X` | auto, us or eu (default auto) |
 | `--large` | high-difficulty port for big rigs and rentals |
