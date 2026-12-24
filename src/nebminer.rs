@@ -931,8 +931,13 @@ pub fn bench_gpu(wanted: &[usize], secs: u64, log: Log) -> Result<f64, String> {
 /// Development: connects to a pool, takes the models of the current job and prints how sparse the per-sample
 /// gradients are (how much of an attempt's work is adding zeros).
 pub fn stats(pool_s: &str, login: &str) -> Result<(), String> {
-    use neb_pow::shares::{sample_grad, slot_indices};
     let data = load(&find_dataset().ok_or_else(|| format!("{DATASET_FILE} was not found"))?)?;
+    let job = fetch_job(pool_s, login, &data)?;
+    stats_of(&job, &data)
+}
+
+/// Connects to a pool and returns its current job with the models (development).
+fn fetch_job(pool_s: &str, login: &str, data: &Datasets) -> Result<Job, String> {
     let pool = parse_pool(pool_s)?;
     let mut stream = open(&pool)?;
     let write = |s: &mut Box<dyn crate::stratum::Duplex>, v: Value| -> Result<(), String> {
@@ -972,6 +977,11 @@ pub fn stats(pool_s: &str, login: &str) -> Result<(), String> {
             }
         }
     };
+    Ok(job)
+}
+
+fn stats_of(job: &Job, data: &Datasets) -> Result<(), String> {
+    use neb_pow::shares::{sample_grad, slot_indices};
     println!("job at height {}: {} models", job.height, job.models.len());
     for (slot, (d, model)) in job.models.iter().enumerate() {
         let ds = &data.sets[*d];
@@ -1044,6 +1054,208 @@ pub fn stats(pool_s: &str, login: &str) -> Result<(), String> {
             live_sum as f64 / trials as f64, touched as f64 / trials as f64, 100.0 * touched as f64 / trials as f64 / nw as f64, clipped as f64 / trials as f64, 100.0 * zero_attempts as f64 / trials as f64);
         println!("  live samples per attempt, share of attempts: {}", hist.iter().enumerate().filter(|(_, c)| **c > 0).map(|(k, c)| format!("{k}:{:.1}%", 100.0 * *c as f64 / trials as f64)).collect::<Vec<_>>().join(" "));
     }
+    Ok(())
+}
+
+/// "Screen and look up" for one model slot: the digest of an attempt depends only on which of its 16 samples have
+/// a non-zero gradient ("live"), so the digests of attempts with no, one or two live samples are worked out once
+/// per model state and an attempt of that kind costs a lookup.
+pub struct FastSlot {
+    n: u32,
+    /// Position of a sample among the live ones, or u32::MAX.
+    live_of: Vec<u32>,
+    pub live: usize,
+    base: [u32; 8],
+    single: Vec<[u32; 8]>,
+    /// Pairs a <= b of live samples, row by row.
+    pair: Vec<[u32; 8]>,
+}
+
+impl FastSlot {
+    pub fn build(model: &Model, ds: &dyn neb_pow::shares::Dataset, threads: usize) -> FastSlot {
+        use neb_pow::shares::sample_grad;
+        let arch = model.arch();
+        let layers = arch.layers();
+        let (n, nw) = (ds.n() as usize, arch.weights());
+        // the constant c of every entry: f + 7919 * (layer + 1), f counted inside the layer
+        let mut cst = vec![0u32; nw];
+        let mut lane = vec![0u8; nw];
+        let mut base = [0u32; 8];
+        for (l, layer) in layers.iter().enumerate() {
+            for f in 0..layer.weights {
+                let c = (f as u32).wrapping_add(7919u32.wrapping_mul(l as u32 + 1));
+                cst[layer.offset + f] = c;
+                lane[layer.offset + f] = (f & 7) as u8;
+                base[f & 7] = base[f & 7].wrapping_add(c);
+            }
+        }
+        let clip = |v: i32| v.clamp(-256, 256) as u32;
+        let mut x = vec![0u8; arch.nin()];
+        let mut g = vec![0i32; nw];
+        let mut live_of = vec![u32::MAX; n];
+        let mut rows: Vec<Vec<(u32, i32)>> = Vec::new();
+        for i in 0..n {
+            let label = ds.sample(i as u32, &mut x);
+            sample_grad(model, &x, label, &mut g, None);
+            let row: Vec<(u32, i32)> = g.iter().enumerate().filter(|(_, v)| **v != 0).map(|(f, v)| (f as u32, *v)).collect();
+            if !row.is_empty() {
+                live_of[i] = rows.len() as u32;
+                rows.push(row);
+            }
+        }
+        let live = rows.len();
+        let single: Vec<[u32; 8]> = rows.iter().map(|r| {
+            let mut d = base;
+            for (f, v) in r {
+                let (f, c) = (*f as usize, cst[*f as usize]);
+                d[lane[f] as usize] = d[lane[f] as usize].wrapping_add((clip(*v) ^ c).wrapping_sub(c));
+            }
+            d
+        }).collect();
+        let start = |a: usize| a * live - a * a.saturating_sub(1) / 2;
+        // an untrained model has nearly every sample live: no pair table then (it would not fit, nor pay)
+        let with_pairs = start(live) <= 12_000_000;
+        let mut pair = vec![[0u32; 8]; if with_pairs { start(live) } else { 0 }];
+        {
+        let (rows, single, cst, lane) = (&rows, &single, &cst, &lane);
+        std::thread::scope(|scope| {
+            let mut rest: &mut [[u32; 8]] = &mut pair;
+            let mut chunks: Vec<(usize, &mut [[u32; 8]])> = Vec::new();
+            for a in 0..if with_pairs { live } else { 0 } {
+                let (head, tail) = rest.split_at_mut(live - a);
+                chunks.push((a, head));
+                rest = tail;
+            }
+            let per = chunks.len().div_ceil(threads.max(1)).max(1);
+            let mut groups: Vec<Vec<(usize, &mut [[u32; 8]])>> = (0..threads.max(1)).map(|_| Vec::new()).collect();
+            for (i, c) in chunks.into_iter().enumerate() {
+                groups[(i / per).min(threads.max(1) - 1)].push(c);
+            }
+            // rows near the start are longer: deal them out round-robin instead
+            let mut all: Vec<(usize, &mut [[u32; 8]])> = groups.into_iter().flatten().collect();
+            let mut dealt: Vec<Vec<(usize, &mut [[u32; 8]])>> = (0..threads.max(1)).map(|_| Vec::new()).collect();
+            for (i, c) in all.drain(..).enumerate() {
+                dealt[i % threads.max(1)].push(c);
+            }
+            for group in dealt {
+                scope.spawn(move || {
+                    let mut dense = vec![0i32; nw];
+                    for (a, out) in group {
+                        for (f, v) in &rows[a] {
+                            dense[*f as usize] = *v;
+                        }
+                        for (k, slot) in out.iter_mut().enumerate() {
+                            let mut d = single[a];
+                            for (f, v) in &rows[a + k] {
+                                let (f, c) = (*f as usize, cst[*f as usize]);
+                                let ga = dense[f];
+                                let delta = (clip(ga + *v) ^ c).wrapping_sub(clip(ga) ^ c);
+                                d[lane[f] as usize] = d[lane[f] as usize].wrapping_add(delta);
+                            }
+                            *slot = d;
+                        }
+                        for (f, _) in &rows[a] {
+                            dense[*f as usize] = 0;
+                        }
+                    }
+                });
+            }
+        });
+        }
+        FastSlot { n: n as u32, live_of, live, base, single, pair }
+    }
+
+    /// The digest of the attempt `key` on this slot when at most two of its samples are live.
+    pub fn digest(&self, key: &[u8; 32], slot: usize) -> Option<[u8; 32]> {
+        let (mut a, mut b, mut count) = (0usize, 0usize, 0);
+        for i in neb_pow::shares::slot_indices(key, slot, self.n) {
+            let l = self.live_of[i as usize];
+            if l != u32::MAX {
+                match count {
+                    0 => a = l as usize,
+                    1 => b = l as usize,
+                    _ => return None,
+                }
+                count += 1;
+            }
+        }
+        let d = match count {
+            0 => &self.base,
+            1 => &self.single[a],
+            _ if self.pair.is_empty() => return None,
+            _ => {
+                let (a, b) = (a.min(b), a.max(b));
+                &self.pair[a * self.live - a * a.saturating_sub(1) / 2 + (b - a)]
+            }
+        };
+        let mut out = [0u8; 32];
+        for (k, w) in d.iter().enumerate() {
+            out[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        Some(out)
+    }
+}
+
+/// Development: builds the lookup tables for the models (the pool's current ones, or untrained ones from a seed
+/// when no pool is given), checks the looked-up tickets against the reference and measures the rates.
+pub fn fastcheck(pool_s: Option<&str>, login: &str, threads: usize, checks: usize) -> Result<(), String> {
+    let data = load(&find_dataset().ok_or_else(|| format!("{DATASET_FILE} was not found"))?)?;
+    let models: Vec<(usize, Arc<Model>)> = match pool_s {
+        Some(p) => {
+            let job = fetch_job(p, login, &data)?;
+            println!("models of the pool's job at height {}", job.height);
+            job.models.clone()
+        }
+        None => data.sets.iter().enumerate().map(|(i, d)| (i, Arc::new(Model::from_seed_arch(d.arch(), &[7u8; 32])))).collect(),
+    };
+    let t0 = Instant::now();
+    let slots: Vec<FastSlot> = models.iter().map(|(d, m)| FastSlot::build(m, &*data.sets[*d], threads)).collect();
+    println!("tables built in {:.1} s on {threads} threads: {}", t0.elapsed().as_secs_f64(),
+        slots.iter().enumerate().map(|(s, f)| format!("slot {s}: {} live, {} pairs, {} MB", f.live, f.pair.len(), (f.pair.len() * 32) >> 20)).collect::<Vec<_>>().join("; "));
+    let fast = |key: &[u8; 32]| -> Option<[u8; 32]> {
+        let mut digests = Vec::with_capacity(slots.len());
+        for (s, f) in slots.iter().enumerate() {
+            digests.push(f.digest(key, s)?);
+        }
+        Some(if digests.len() == 1 { *blake3::hash(&[&digests[0][..], &key[..]].concat()).as_bytes() } else { combined_ticket(&digests, key) })
+    };
+    // 1. correctness on qualifying nonces
+    let mut header = [0u8; 80];
+    header[7] = 0x33;
+    let mut bufs = ShareBuffers::new();
+    let (mut checked, mut wrong, mut nonce) = (0usize, 0usize, 0u32);
+    while checked < checks && nonce < 50_000_000 {
+        header[76..80].copy_from_slice(&nonce.to_le_bytes());
+        let key = *blake3::hash(&header).as_bytes();
+        if let Some(t) = fast(&key) {
+            if t != reference_ticket(&mut bufs, &models, &data.sets, &key) {
+                wrong += 1;
+            }
+            checked += 1;
+        }
+        nonce += 1;
+    }
+    println!("check: {checked} qualifying attempts among {nonce} nonces, {wrong} differ from the reference{}", if wrong == 0 && checked > 0 { " -> identical" } else { "" });
+    // 2. rate
+    let t0 = Instant::now();
+    let (mut screened, mut evaluated, mut low) = (0u64, 0u64, [0xffu8; 32]);
+    while t0.elapsed() < Duration::from_secs(5) {
+        for _ in 0..4096 {
+            header[76..80].copy_from_slice(&nonce.to_le_bytes());
+            nonce = nonce.wrapping_add(1);
+            let key = *blake3::hash(&header).as_bytes();
+            screened += 1;
+            if let Some(t) = fast(&key) {
+                evaluated += 1;
+                if t.iter().rev().lt(low.iter().rev()) {
+                    low = t;
+                }
+            }
+        }
+    }
+    let el = t0.elapsed().as_secs_f64();
+    println!("one thread: screened {:.0} nonces/s, qualifying {:.2} %, effective {:.0} attempts/s (best ticket starts {})",
+        screened as f64 / el, 100.0 * evaluated as f64 / screened as f64, evaluated as f64 / el, hex::encode(&low[28..32]));
     Ok(())
 }
 

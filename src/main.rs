@@ -94,6 +94,10 @@ struct Args {
     #[arg(long = "neb-engine", hide = true)]
     neb_engine: Option<String>,
 
+    /// NEB development: check the lookup-table tickets against the reference and measure them (-o POOL -w ADDRESS for the live models), then exit
+    #[arg(long = "neb-fastcheck", hide = true)]
+    neb_fastcheck: bool,
+
     /// NEB development: print how sparse the current models' gradients are (needs -o POOL and -w ADDRESS), then exit
     #[arg(long = "neb-stats", hide = true)]
     neb_stats: bool,
@@ -154,6 +158,13 @@ fn main() {
     let hp = hugepages::setup();
     if args.switch {
         run_switch(&args, log);
+        return;
+    }
+    if args.neb_fastcheck {
+        let t = args.threads.unwrap_or_else(num_cpus::get).max(1);
+        if let Err(e) = mhminer::nebminer::fastcheck(args.pool.first().map(|s| s.as_str()), args.wallet.as_deref().unwrap_or(""), t, 300) {
+            println!(" neb-fastcheck: {e}");
+        }
         return;
     }
     if args.neb_stats {
