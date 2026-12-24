@@ -94,6 +94,10 @@ struct Args {
     #[arg(long = "neb-engine", hide = true)]
     neb_engine: Option<String>,
 
+    /// NEB development: print how sparse the current models' gradients are (needs -o POOL and -w ADDRESS), then exit
+    #[arg(long = "neb-stats", hide = true)]
+    neb_stats: bool,
+
     /// Development check of the NVIDIA tensor-core path, then exit
     #[arg(long, hide = true)]
     cuda_probe: bool,
@@ -150,6 +154,13 @@ fn main() {
     let hp = hugepages::setup();
     if args.switch {
         run_switch(&args, log);
+        return;
+    }
+    if args.neb_stats {
+        let pool = args.pool.first().cloned().unwrap_or_else(|| "theminershaven.org:3971".into());
+        if let Err(e) = mhminer::nebminer::stats(&pool, args.wallet.as_deref().unwrap_or("")) {
+            println!(" neb-stats: {e}");
+        }
         return;
     }
     let cpu = rx::cpu_flags();

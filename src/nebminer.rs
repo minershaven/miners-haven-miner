@@ -928,6 +928,125 @@ pub fn bench_gpu(wanted: &[usize], secs: u64, log: Log) -> Result<f64, String> {
     Ok(sum)
 }
 
+/// Development: connects to a pool, takes the models of the current job and prints how sparse the per-sample
+/// gradients are (how much of an attempt's work is adding zeros).
+pub fn stats(pool_s: &str, login: &str) -> Result<(), String> {
+    use neb_pow::shares::{sample_grad, slot_indices};
+    let data = load(&find_dataset().ok_or_else(|| format!("{DATASET_FILE} was not found"))?)?;
+    let pool = parse_pool(pool_s)?;
+    let mut stream = open(&pool)?;
+    let write = |s: &mut Box<dyn crate::stratum::Duplex>, v: Value| -> Result<(), String> {
+        s.write_all(v.to_string().as_bytes()).map_err(|e| e.to_string())?;
+        s.write_all(b"\n").map_err(|e| e.to_string())?;
+        s.flush().map_err(|e| e.to_string())
+    };
+    write(&mut stream, json!({"id": 1, "method": "mining.subscribe", "params": [AGENT, "neb-pool/1"]}))?;
+    write(&mut stream, json!({"id": 2, "method": "mining.authorize", "params": [login, "x"]}))?;
+    let (mut models, mut session, mut target) = (Models::default(), Session::default(), None);
+    let (mut buf, mut chunk) = (Vec::new(), vec![0u8; 64 << 10]);
+    let t0 = Instant::now();
+    let job = 'outer: loop {
+        if t0.elapsed() > Duration::from_secs(60) {
+            return Err("no job from the pool in 60 s".into());
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err("pool closed the connection".into()),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=pos).collect();
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+            match v.get("method").and_then(|m| m.as_str()) {
+                Some("mining.set_target") => target = v["params"].get(0).and_then(hex32).map(Target),
+                Some("mining.set_model") => models.keep(&v["params"], &data.sets)?,
+                Some("mining.notify") => break 'outer Job::parse(&v["params"][0], &models, &session, target.ok_or("no target")?)?,
+                Some(_) => {}
+                None if v.get("id").and_then(|i| i.as_u64()) == Some(1) => {
+                    let r = &v["result"];
+                    session.extranonce1 = r.get("extranonce1").and_then(|x| x.as_str()).and_then(|s| hex::decode(s).ok()).unwrap_or_default();
+                    session.extranonce2_size = r.get("extranonce2_size").and_then(|x| x.as_u64()).unwrap_or(12) as usize;
+                }
+                None => {}
+            }
+        }
+    };
+    println!("job at height {}: {} models", job.height, job.models.len());
+    for (slot, (d, model)) in job.models.iter().enumerate() {
+        let ds = &data.sets[*d];
+        let arch = model.arch();
+        let layers = arch.layers();
+        let (n, nw) = (ds.n() as usize, arch.weights());
+        let mut x = vec![0u8; arch.nin()];
+        let mut g = vec![0i32; nw];
+        let mut fac = vec![0i8; arch.factor_bytes()];
+        // per sample: the nonzero entries as (index, value)
+        let mut rows: Vec<Vec<(u32, i32)>> = Vec::with_capacity(n);
+        let mut per_layer = vec![0u64; layers.len()];
+        let mut fac_nonzero = 0u64;
+        for i in 0..n {
+            let label = ds.sample(i as u32, &mut x);
+            sample_grad(model, &x, label, &mut g, Some(&mut fac));
+            let row: Vec<(u32, i32)> = g.iter().enumerate().filter(|(_, v)| **v != 0).map(|(f, v)| (f as u32, *v)).collect();
+            if !row.is_empty() {
+                fac_nonzero += fac.iter().filter(|v| **v != 0).count() as u64;
+                for (l, layer) in layers.iter().enumerate() {
+                    per_layer[l] += row.iter().filter(|(f, _)| (*f as usize) >= layer.offset && (*f as usize) < layer.offset + layer.weights).count() as u64;
+                }
+            }
+            rows.push(row);
+        }
+        let live: Vec<usize> = rows.iter().map(|r| r.len()).filter(|c| *c > 0).collect();
+        let p = live.len() as f64 / n as f64;
+        let mut sorted = live.clone();
+        sorted.sort_unstable();
+        let q = |f: f64| sorted.get(((sorted.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0);
+        println!("slot {slot}: dataset {d} ({:?}), {n} samples, {nw} weights, {} layers", arch, layers.len());
+        println!("  live samples (non-zero gradient): {} = {:.2} %", live.len(), 100.0 * p);
+        println!("  chance that all 16 samples of an attempt are dead: {:.4} %; expected live samples per attempt: {:.2}", 100.0 * (1.0 - p).powi(16), 16.0 * p);
+        println!("  non-zero entries per live row: min {} / 10% {} / median {} / 90% {} / max {} / mean {:.0} of {nw}", q(0.0), q(0.1), q(0.5), q(0.9), q(1.0),
+            live.iter().sum::<usize>() as f64 / live.len().max(1) as f64);
+        println!("  linear-layer factor bytes per live row: {} of which non-zero on average {:.0}", arch.factor_bytes(), fac_nonzero as f64 / live.len().max(1) as f64);
+        for (l, layer) in layers.iter().enumerate() {
+            println!("    layer {l}: {} {}x{} weights {:>6}: non-zero per live row {:.0} ({:.1} %)", if layer.linear { "linear" } else { "conv  " }, layer.cout, layer.cin, layer.weights,
+                per_layer[l] as f64 / live.len().max(1) as f64, 100.0 * per_layer[l] as f64 / (live.len().max(1) * layer.weights) as f64);
+        }
+        // real attempts: what the sum of 16 looks like
+        let trials = 20000u32;
+        let (mut touched, mut clipped, mut zero_attempts, mut live_sum) = (0u64, 0u64, 0u32, 0u64);
+        let mut acc: HashMap<u32, i32> = HashMap::new();
+        let mut hist = [0u32; 17];
+        for t in 0..trials {
+            let key = *blake3::hash(&t.to_le_bytes()).as_bytes();
+            let idx = slot_indices(&key, slot, n as u32);
+            acc.clear();
+            let mut lives = 0;
+            for i in idx {
+                let r = &rows[i as usize];
+                if !r.is_empty() {
+                    lives += 1;
+                }
+                for (f, v) in r {
+                    *acc.entry(*f).or_insert(0) += *v;
+                }
+            }
+            hist[lives] += 1;
+            live_sum += lives as u64;
+            let nz = acc.values().filter(|v| **v != 0).count() as u64;
+            touched += nz;
+            clipped += acc.values().filter(|v| v.abs() > 256).count() as u64;
+            if nz == 0 {
+                zero_attempts += 1;
+            }
+        }
+        println!("  over {trials} attempts: live samples per attempt {:.2}; non-zero entries of the summed gradient {:.0} of {nw} ({:.2} %); clipped entries {:.1}; attempts with an all-zero gradient {:.3} %",
+            live_sum as f64 / trials as f64, touched as f64 / trials as f64, 100.0 * touched as f64 / trials as f64 / nw as f64, clipped as f64 / trials as f64, 100.0 * zero_attempts as f64 / trials as f64);
+        println!("  live samples per attempt, share of attempts: {}", hist.iter().enumerate().filter(|(_, c)| **c > 0).map(|(k, c)| format!("{k}:{:.1}%", 100.0 * *c as f64 / trials as f64)).collect::<Vec<_>>().join(" "));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
