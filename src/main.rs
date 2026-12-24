@@ -98,6 +98,10 @@ struct Args {
     #[arg(long = "neb-fastcheck", hide = true)]
     neb_fastcheck: bool,
 
+    /// NEB development: the lookup kernels on the graphics cards, on the pool's live models (-o POOL -w ADDRESS), then exit
+    #[arg(long = "neb-fastbench", hide = true)]
+    neb_fastbench: bool,
+
     /// NEB development: print how sparse the current models' gradients are (needs -o POOL and -w ADDRESS), then exit
     #[arg(long = "neb-stats", hide = true)]
     neb_stats: bool,
@@ -158,6 +162,13 @@ fn main() {
     let hp = hugepages::setup();
     if args.switch {
         run_switch(&args, log);
+        return;
+    }
+    if args.neb_fastbench {
+        let pool = args.pool.first().cloned().unwrap_or_else(|| "theminershaven.org:3971".into());
+        if let Err(e) = mhminer::nebminer::fastbench_gpu(&pool, args.wallet.as_deref().unwrap_or(""), &args.gpus, args.bench.unwrap_or(20)) {
+            println!(" neb-fastbench: {e}");
+        }
         return;
     }
     if args.neb_fastcheck {

@@ -5,6 +5,7 @@
 pub mod bc3_gpu;
 pub mod excc_gpu;
 pub mod neb_gpu;
+pub mod neb_fast_gpu;
 pub mod pearl_gpu;
 pub mod bench;
 pub mod probe;

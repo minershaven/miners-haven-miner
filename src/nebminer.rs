@@ -1259,6 +1259,105 @@ pub fn fastcheck(pool_s: Option<&str>, login: &str, threads: usize, checks: usiz
     Ok(())
 }
 
+/// Development: the lookup kernels on the cards, on the pool's current models: builds the tables, checks the card
+/// against the processor (the same attempts evaluated, hits confirmed by the reference) and measures it.
+pub fn fastbench_gpu(pool_s: &str, login: &str, wanted: &[usize], secs: u64) -> Result<(), String> {
+    use crate::cuda::neb_fast_gpu::{NebFastGpu, Tables};
+    use neb_pow::shares::slot_indices;
+    let data = load(&find_dataset().ok_or_else(|| format!("{DATASET_FILE} was not found"))?)?;
+    let job = fetch_job(pool_s, login, &data)?;
+    let models = job.models.clone();
+    println!("models of the pool's job at height {}", job.height);
+    let t0 = Instant::now();
+    let tables: Vec<Arc<Tables>> = models.iter().map(|(d, m)| Tables::build(m, &*data.sets[*d], num_cpus::get()).map(Arc::new)).collect::<Result<_, _>>()?;
+    println!("processor part in {:.2} s: {}", t0.elapsed().as_secs_f64(),
+        tables.iter().enumerate().map(|(s, t)| format!("slot {s}: {} live of {}, {} entries, {} pairs ({} MB)", t.live, t.n, t.ent_idx.len(), t.pairs(), (t.pairs() * 32) >> 20)).collect::<Vec<_>>().join("; "));
+    let mut header = [0u8; 80];
+    header[9] = 0x77;
+    // which of the first nonces qualify, by the processor
+    let probe = 1u32 << 20;
+    let qualifies = |nonce: u32, pairs: bool| -> bool {
+        let mut h = header;
+        h[76..80].copy_from_slice(&nonce.to_le_bytes());
+        let key = *blake3::hash(&h).as_bytes();
+        tables.iter().enumerate().all(|(s, t)| {
+            let live = slot_indices(&key, s, t.n).iter().filter(|i| t.live_of[**i as usize] != 0xFFFF).count();
+            live <= if pairs && t.with_pairs() { 2 } else { 1 }
+        })
+    };
+    let count_cpu = |pairs: bool| -> u32 {
+        let threads = num_cpus::get().clamp(1, 32) as u32;
+        std::thread::scope(|scope| {
+            let hs: Vec<_> = (0..threads).map(|t| { let q = &qualifies; scope.spawn(move || (t..probe).step_by(threads as usize).filter(|n| q(*n, pairs)).count() as u32) }).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or(0)).sum()
+        })
+    };
+    let (want_single, want_pair) = (count_cpu(false), count_cpu(true));
+    println!("of the first {probe} nonces the processor says {want_single} qualify without pair tables and {want_pair} with them ({:.2} %)", 100.0 * want_pair as f64 / probe as f64);
+    for card in cards(wanted) {
+        let name = format!("GPU{} {}", card.info.index, card.info.name);
+        let mut gpu = match NebFastGpu::open(card.cuda) {
+            Ok(g) => g,
+            Err(e) => { println!("{name}: could not start: {e}"); continue; }
+        };
+        let t0 = Instant::now();
+        if let Err(e) = gpu.set_models(&tables) {
+            println!("{name}: {e}");
+            continue;
+        }
+        let loaded = t0.elapsed().as_secs_f64();
+        let none = [0u8; 32];
+        match gpu.scan(&header, 0, probe / 256, 256, &none) {
+            Ok((_, ev, _)) => println!("{name}: tables loaded in {loaded:.2} s; before the pair tables the card evaluated {ev} of the first {probe} nonces ({})", if ev == want_single { "the same as the processor" } else { "DIFFERENT from the processor" }),
+            Err(e) => { println!("{name}: {e}"); continue; }
+        }
+        let t0 = Instant::now();
+        loop {
+            match gpu.build_pairs(4) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => { println!("{name}: {e}"); break; }
+            }
+        }
+        let built = t0.elapsed().as_secs_f64();
+        let mut easy = [0xffu8; 32];
+        easy[31] = 0x03;
+        let (hits, ev, _) = match gpu.scan(&header, 0, probe / 256, 256, &easy) {
+            Ok(r) => r,
+            Err(e) => { println!("{name}: {e}"); continue; }
+        };
+        println!("{name}: pair tables built in {built:.2} s; the card evaluated {ev} of the first {probe} nonces ({}); {} hits at 1 in 64",
+            if ev == want_pair { "the same as the processor" } else { "DIFFERENT from the processor" }, hits.len());
+        // the reference decides a sample of the hits
+        let sample: Vec<u32> = hits.iter().copied().take(64).collect();
+        let threads = num_cpus::get().clamp(1, 16);
+        let bad: usize = std::thread::scope(|scope| {
+            let hs: Vec<_> = (0..threads).map(|t| { let (sample, models, sets) = (&sample, &models, &data.sets); scope.spawn(move || {
+                let mut bufs = ShareBuffers::new();
+                sample.iter().skip(t).step_by(threads).filter(|n| {
+                    let mut h = header;
+                    h[76..80].copy_from_slice(&n.to_le_bytes());
+                    !Target(easy).admits(&reference_ticket(&mut bufs, models, sets, blake3::hash(&h).as_bytes()))
+                }).count()
+            }) }).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or(1)).sum()
+        });
+        println!("{name}: {} of {} sampled hits confirmed by the reference{}", sample.len() - bad, sample.len(), if bad == 0 && !sample.is_empty() { "" } else { "  <-- CHECK FAILED" });
+        for (threads, per) in [(1u32 << 16, 256u32), (1 << 18, 128), (1 << 18, 256), (1 << 20, 64)] {
+            let (t0, mut screened, mut evaluated, mut start) = (Instant::now(), 0u64, 0u64, 0u32);
+            while t0.elapsed() < Duration::from_secs((secs / 4).max(1)) {
+                match gpu.scan(&header, start, threads, per, &none) {
+                    Ok((_, ev, n)) => { screened += n; evaluated += ev as u64; start = start.wrapping_add(n as u32) & 0x7fff_ffff; }
+                    Err(e) => { println!("{name}: {e}"); break; }
+                }
+            }
+            let el = t0.elapsed().as_secs_f64();
+            println!("{name}: {} threads x {per}: screened {}, evaluated {} ({:.2} %)", threads, crate::engine::hr(screened as f64 / el), crate::engine::hr(evaluated as f64 / el), 100.0 * evaluated as f64 / screened.max(1) as f64);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

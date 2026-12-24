@@ -7,3 +7,6 @@ cd "$(dirname "$0")"
 clang++ -x cuda --cuda-path="$CUDA_TK" --cuda-gpu-arch=sm_75 --cuda-device-only -O3 -std=c++17 \
     -S -o ../../kernels/neb_table.ptx ../../kernels/neb_table.cu
 grep '^\.visible \.entry' ../../kernels/neb_table.ptx
+clang++ -x cuda --cuda-path="$CUDA_TK" --cuda-gpu-arch=sm_75 --cuda-device-only -O3 -std=c++17 \
+    -S -o ../../kernels/neb_fast.ptx ../../kernels/neb_fast.cu
+grep '^\.visible \.entry' ../../kernels/neb_fast.ptx
