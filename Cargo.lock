@@ -2204,6 +2204,9 @@ dependencies = [
  "eframe",
  "hex",
  "libloading 0.9.1",
+ "neb-block",
+ "neb-engines",
+ "neb-pow",
  "num_cpus",
  "opencl3",
  "pearl-blake3",
@@ -2317,6 +2320,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "neb-block"
+version = "1.2.0"
+source = "git+https://github.com/SilasEigen/neb?rev=9ee2cdc19d1665cdfcb6b55f4e2ec24766d75c63#9ee2cdc19d1665cdfcb6b55f4e2ec24766d75c63"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
+name = "neb-engines"
+version = "1.2.0"
+source = "git+https://github.com/SilasEigen/neb?rev=9ee2cdc19d1665cdfcb6b55f4e2ec24766d75c63#9ee2cdc19d1665cdfcb6b55f4e2ec24766d75c63"
+dependencies = [
+ "blake3",
+ "cc",
+ "neb-block",
+ "neb-pow",
+]
+
+[[package]]
+name = "neb-pow"
+version = "1.2.0"
+source = "git+https://github.com/SilasEigen/neb?rev=9ee2cdc19d1665cdfcb6b55f4e2ec24766d75c63#9ee2cdc19d1665cdfcb6b55f4e2ec24766d75c63"
+dependencies = [
+ "blake3",
+ "cc",
 ]
 
 [[package]]

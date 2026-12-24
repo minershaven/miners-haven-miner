@@ -86,6 +86,14 @@ struct Args {
     #[arg(long)]
     selftest: bool,
 
+    /// NEB: the network's dataset file, when neb-datasets.bin is not next to the program
+    #[arg(long = "neb-dataset")]
+    neb_dataset: Option<std::path::PathBuf>,
+
+    /// NEB: processor engine (table, avx512, reference), for tests
+    #[arg(long = "neb-engine", hide = true)]
+    neb_engine: Option<String>,
+
     /// Development check of the NVIDIA tensor-core path, then exit
     #[arg(long, hide = true)]
     cuda_probe: bool,
@@ -94,6 +102,15 @@ struct Args {
 fn main() {
     let args = Args::parse();
     banner();
+    if let Some(p) = &args.neb_dataset {
+        mhminer::nebminer::set_dataset_path(p.clone());
+    }
+    if let Some(e) = &args.neb_engine {
+        if let Err(e) = mhminer::nebminer::set_engine(e) {
+            println!(" --neb-engine: {e}");
+            return;
+        }
+    }
     let log: Log = Arc::new(|m: &str| println!("[{}] {m}", engine::timestamp()));
 
     if let Ok(p) = std::env::var("MH_PTX_BENCH") {
@@ -168,6 +185,10 @@ fn main() {
                 let rate = if args.threads == Some(0) { 0.0 } else { mhminer::mcaminer::bench(threads.max(1), secs, log) };
                 println!(" benchmark MercaHash V2: CPU {} with {} threads, GPU {}", hr(rate), threads.max(1), hr(g));
             }
+            engine::Algo::NebHash => match mhminer::nebminer::bench(threads, secs, log) {
+                Ok(rate) => println!(" benchmark nebhash (NEB): {rate:.0} attempts/s with {threads} threads"),
+                Err(e) => println!(" benchmark nebhash (NEB): {e}"),
+            },
             engine::Algo::Yespower => {
                 let rate = mhminer::yespowerminer::bench(threads, secs, log);
                 println!(" benchmark Yespower (Havenite): {} with {threads} threads", hr(rate));

@@ -1,0 +1,655 @@
+//! NEB on the processor, over the neb-pool/1 protocol (spec/pool.md of the NEB project).
+//!
+//! An attempt is an 80-byte block header; its BLAKE3 hash is the key of a small training step on the
+//! network's models, and the result of that step (the "ticket", a 256-bit little-endian number) must
+//! be at or under the pool's target. The step itself is the NEB project's own code (Apache-2.0),
+//! linked in through its crates: the C reference decides every share before it is sent.
+//!
+//! The pool sends, in this order: `mining.set_target` (the share target), `mining.set_model` (the
+//! weights of each model of the block) and `mining.notify` (the job). The miner needs the network's
+//! dataset file (`neb-datasets.bin`); its BLAKE3 hash must be the one the pool names at subscribe.
+
+use crate::engine::{spawn_meter, Backend, Config, Log, Stats};
+use crate::stratum::{open, parse_pool, Event, AGENT};
+use neb_block::{Header, Target};
+use neb_engines::{combined_attempt, Engine, EngineKind, Prepared};
+use neb_pow::shares::{load_datasets, Arch, Model, SharedDataset, MAX_SLOTS};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::io::{ErrorKind, Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const DATASET_FILE: &str = "neb-datasets.bin";
+/// Models of earlier blocks kept in case a job names them again.
+const KEEP_MODELS: usize = 8;
+/// A line of the pool can carry the weights of a model in hex.
+const MAX_LINE: usize = 16 << 20;
+/// Attempts between two looks at the job.
+const BATCH: u32 = 8;
+
+static DATASET_PATH: OnceLock<PathBuf> = OnceLock::new();
+static ENGINE_KIND: OnceLock<EngineKind> = OnceLock::new();
+
+/// `--neb-dataset FILE`: where the dataset file is, when it is not next to the program.
+pub fn set_dataset_path(p: PathBuf) {
+    let _ = DATASET_PATH.set(p);
+}
+
+/// `--neb-engine NAME` (reference, table, avx512): for tests; the default is the table engine.
+pub fn set_engine(name: &str) -> Result<(), String> {
+    let _ = ENGINE_KIND.set(EngineKind::parse(name)?);
+    Ok(())
+}
+
+/// The dataset file: the one given on the command line, else next to the program, else in the
+/// current folder.
+pub fn find_dataset() -> Option<PathBuf> {
+    if let Some(p) = DATASET_PATH.get() {
+        return p.is_file().then(|| p.clone());
+    }
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(DATASET_FILE)));
+    beside.into_iter().chain([PathBuf::from(DATASET_FILE)]).find(|p| p.is_file())
+}
+
+/// The datasets of the network in slot order, with the BLAKE3 hash of the file.
+pub struct Datasets {
+    pub sets: Vec<SharedDataset>,
+    pub hash: [u8; 32],
+}
+
+pub fn load(path: &std::path::Path) -> Result<Datasets, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let hash = *blake3::hash(&bytes).as_bytes();
+    drop(bytes);
+    let sets = load_datasets(path, Some(&hash))?;
+    if sets.is_empty() {
+        return Err("the dataset file holds no dataset".into());
+    }
+    Ok(Datasets { sets, hash })
+}
+
+fn h(tag: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(tag);
+    for p in parts {
+        hasher.update(p);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// A job of `mining.notify`, with the models it is mined on.
+pub struct Job {
+    pub id: String,
+    pub height: u64,
+    version: u32,
+    parent: [u8; 32],
+    time_start: u32,
+    time_window: u32,
+    bits: u32,
+    block_target: Target,
+    coinbase_prefix: Vec<u8>,
+    coinbase_suffix: Vec<u8>,
+    branch: Vec<[u8; 32]>,
+    tx_count: u32,
+    shares_root: [u8; 32],
+    /// Unix seconds after which the pool refuses shares of this job (0: none stated).
+    expiry: u64,
+    extranonce1: Vec<u8>,
+    extranonce2_size: usize,
+    /// The pool's share target when the job arrived.
+    share_target: Target,
+    /// (dataset index, model) of each slot of the ticket.
+    models: Vec<(usize, Arc<Model>)>,
+    prepared: OnceLock<Vec<(usize, Arc<Prepared>)>>,
+}
+
+fn hex32(v: &Value) -> Option<[u8; 32]> {
+    hex::decode(v.as_str()?).ok()?.try_into().ok()
+}
+
+impl Job {
+    /// The body root of spec/node.md section 4: the coinbase is `prefix || extranonce || suffix`, the
+    /// leaf at position 0 of the transaction tree.
+    pub fn body_root(&self, extranonce2: &[u8]) -> [u8; 32] {
+        let mut coinbase = Vec::with_capacity(self.coinbase_prefix.len() + 32 + self.coinbase_suffix.len());
+        coinbase.extend_from_slice(&self.coinbase_prefix);
+        coinbase.extend_from_slice(&self.extranonce1);
+        coinbase.extend_from_slice(extranonce2);
+        coinbase.extend_from_slice(&self.coinbase_suffix);
+        let mut acc = h(b"leaf", &[blake3::hash(&coinbase).as_bytes()]);
+        for sibling in &self.branch {
+            acc = h(b"node", &[&acc, sibling]);
+        }
+        h(b"body", &[&self.tx_count.to_le_bytes(), &acc, &self.shares_root])
+    }
+
+    pub fn header(&self, extranonce2: &[u8], time: u32, nonce: u32) -> [u8; 80] {
+        Header { version: self.version, parent: self.parent, body_root: self.body_root(extranonce2), time, bits: self.bits, nonce }.encode()
+    }
+
+    /// The header time of an attempt made now: the clock, held inside the job's window.
+    fn time_now(&self) -> u32 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        (now.min(u32::MAX as u64) as u32).clamp(self.time_start, self.time_start.saturating_add(self.time_window))
+    }
+
+    fn expired(&self) -> bool {
+        self.expiry != 0 && SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() >= self.expiry).unwrap_or(false)
+    }
+
+    /// The fields of a `mining.notify` job object. `None` when one is missing or malformed, or when
+    /// the job names a model the pool has not sent.
+    fn parse(j: &Value, models: &Models, session: &Session, share_target: Target) -> Result<Job, String> {
+        let u = |k: &str| j.get(k).and_then(|v| v.as_u64()).ok_or_else(|| format!("job without {k}"));
+        let b = |k: &str| j.get(k).and_then(|v| v.as_str()).and_then(|s| hex::decode(s).ok()).ok_or_else(|| format!("job without {k}"));
+        let b32 = |k: &str| j.get(k).and_then(hex32).ok_or_else(|| format!("job without {k}"));
+        let id = match j.get("job_id") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => return Err("job without job_id".into()),
+        };
+        let hashes: Vec<[u8; 32]> = match j.get("weights_hashes").and_then(|v| v.as_array()) {
+            Some(a) => a.iter().map(hex32).collect::<Option<Vec<_>>>().ok_or("bad weights_hashes")?,
+            None => vec![b32("weights_hash")?],
+        };
+        if hashes.is_empty() || hashes.len() > MAX_SLOTS {
+            return Err("job with an impossible number of models".into());
+        }
+        let mut parts = Vec::with_capacity(hashes.len());
+        for wh in &hashes {
+            let (index, model) = models.get(wh).ok_or("the job names a model the pool has not sent")?;
+            parts.push((index, model));
+        }
+        let branch = j.get("branch").and_then(|v| v.as_array()).ok_or("job without branch")?
+            .iter().map(hex32).collect::<Option<Vec<_>>>().ok_or("bad branch")?;
+        Ok(Job {
+            id,
+            height: u("height")?,
+            version: u("version")? as u32,
+            parent: b32("parent")?,
+            time_start: u("time_start")? as u32,
+            time_window: u("time_window")? as u32,
+            bits: u("bits")? as u32,
+            block_target: Target(b32("target")?),
+            coinbase_prefix: b("coinbase_prefix")?,
+            coinbase_suffix: b("coinbase_suffix")?,
+            branch,
+            tx_count: u("tx_count")? as u32,
+            shares_root: b32("shares_root")?,
+            expiry: j.get("expiry").and_then(|v| v.as_u64()).unwrap_or(0),
+            extranonce1: session.extranonce1.clone(),
+            extranonce2_size: session.extranonce2_size,
+            share_target,
+            models: parts,
+            prepared: OnceLock::new(),
+        })
+    }
+}
+
+/// What `mining.subscribe` answered.
+#[derive(Clone, Default)]
+struct Session {
+    extranonce1: Vec<u8>,
+    extranonce2_size: usize,
+}
+
+/// The models the pool sent, by weights hash.
+#[derive(Default)]
+struct Models {
+    by_hash: HashMap<[u8; 32], (usize, Arc<Model>)>,
+    order: VecDeque<[u8; 32]>,
+}
+
+impl Models {
+    fn get(&self, wh: &[u8; 32]) -> Option<(usize, Arc<Model>)> {
+        self.by_hash.get(wh).cloned()
+    }
+
+    /// Keeps the model of a `mining.set_model`: `[dataset index, weights hash, packed weights]`.
+    fn keep(&mut self, p: &Value, datasets: &[SharedDataset]) -> Result<(), String> {
+        let index = p.get(0).and_then(|v| v.as_u64()).ok_or("set_model without a dataset index")? as usize;
+        let want = p.get(1).and_then(hex32).ok_or("set_model without a weights hash")?;
+        let weights = p.get(2).and_then(|v| v.as_str()).and_then(|s| hex::decode(s).ok()).ok_or("set_model without weights")?;
+        let ds = datasets.get(index).ok_or_else(|| format!("the pool names dataset {index}, which the dataset file does not hold"))?;
+        let arch: Arch = ds.arch();
+        if arch.packed_bytes() != weights.len() {
+            return Err(format!("the model of dataset {index} has {} bytes of weights, not {}", weights.len(), arch.packed_bytes()));
+        }
+        let model = Model::from_packed(arch, &weights)?;
+        if model.weights_hash() != want {
+            return Err("the weights of a model do not match their hash".into());
+        }
+        if self.by_hash.insert(want, (index, Arc::new(model))).is_none() {
+            self.order.push_back(want);
+            while self.order.len() > KEEP_MODELS {
+                if let Some(old) = self.order.pop_front() {
+                    self.by_hash.remove(&old);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Attempts per share at a target: `2^256 / (target + 1)`, as a float.
+pub fn target_difficulty(t: &[u8; 32]) -> f64 {
+    let mut v = 0f64;
+    for b in t.iter().rev() {
+        v = v * 256.0 + *b as f64;
+    }
+    2f64.powi(256) / (v + 1.0)
+}
+
+fn short(d: f64) -> String {
+    match d {
+        d if d >= 1e9 => format!("{:.2}G", d / 1e9),
+        d if d >= 1e6 => format!("{:.2}M", d / 1e6),
+        d if d >= 1e3 => format!("{:.2}k", d / 1e3),
+        d => format!("{d:.0}"),
+    }
+}
+
+enum Msg {
+    Ev(Event),
+    Target(f64),
+    Job(Arc<Job>, bool),
+}
+
+/// A share on its way to the pool.
+struct Found {
+    job: String,
+    extranonce2: Vec<u8>,
+    time: u32,
+    nonce: u32,
+}
+
+struct Shared {
+    job: RwLock<Option<Arc<Job>>>,
+    generation: AtomicU64,
+    stop: Arc<AtomicBool>,
+    attempts: Vec<AtomicU64>,
+    out: Mutex<Option<Sender<Found>>>,
+}
+
+impl Shared {
+    fn total(&self) -> u64 {
+        self.attempts.iter().map(|a| a.load(Ordering::Relaxed)).sum()
+    }
+}
+
+pub struct NebMiner {
+    shared: Arc<Shared>,
+    handles: Vec<JoinHandle<()>>,
+}
+
+impl Backend for NebMiner {
+    fn stop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+        *self.shared.job.write().unwrap() = None;
+    }
+}
+
+fn engines_for(sets: &[SharedDataset], log: &Log) -> Arc<[Arc<Engine>]> {
+    let kind = ENGINE_KIND.get().copied().unwrap_or(EngineKind::Table);
+    let engines: Vec<Arc<Engine>> = sets.iter().map(|d| Engine::new(kind, d.clone())).collect();
+    for (i, e) in engines.iter().enumerate() {
+        for m in e.messages() {
+            log(&format!("NEB engine, dataset {i}: {m}"));
+        }
+    }
+    engines.into()
+}
+
+pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log: Log) -> Box<dyn Backend> {
+    let threads = cfg.threads.max(1);
+    let shared = Arc::new(Shared {
+        job: RwLock::new(None),
+        generation: AtomicU64::new(0),
+        stop: Arc::new(AtomicBool::new(false)),
+        attempts: (0..threads).map(|_| AtomicU64::new(0)).collect(),
+        out: Mutex::new(None),
+    });
+    let mut handles = Vec::new();
+    let data = match find_dataset().ok_or_else(|| format!("{DATASET_FILE} was not found next to the program (or give its place with --neb-dataset)")).and_then(|p| load(&p)) {
+        Ok(d) => d,
+        Err(e) => {
+            log(&format!("NEB: {e}. Not mining."));
+            stats.set_status("NEB dataset file missing");
+            return Box::new(NebMiner { shared, handles });
+        }
+    };
+    log(&format!("NEB: dataset file loaded ({} datasets, hash {}...)", data.sets.len(), &hex::encode(data.hash)[..12]));
+    let engines = engines_for(&data.sets, &log);
+    log(&format!("CPU: {threads} threads"));
+    let (tx, rx) = mpsc::channel::<Msg>();
+    {
+        let (sh, sets, hash, r) = (shared.clone(), data.sets.clone(), data.hash, route.clone());
+        handles.push(std::thread::spawn(move || run(sh, r, sets, hash, tx)));
+    }
+    for t in 0..threads {
+        let (sh, en, lg) = (shared.clone(), engines.clone(), log.clone());
+        handles.push(std::thread::spawn(move || worker(t, sh, en, lg)));
+    }
+    {
+        let sh = shared.clone();
+        handles.push(spawn_meter(stats.clone(), shared.stop.clone(), Arc::new(move || sh.total())));
+    }
+    {
+        let (sh, st, lg) = (shared.clone(), stats.clone(), log.clone());
+        handles.push(std::thread::spawn(move || {
+            while !sh.stop.load(Ordering::SeqCst) {
+                match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(Msg::Target(d)) => {
+                        *st.diff_text.lock().unwrap() = short(d);
+                        st.difficulty.store(d.max(0.0) as u64, Ordering::Relaxed);
+                    }
+                    Ok(Msg::Job(job, clean)) => {
+                        if clean {
+                            lg(&format!("new job  height {}  diff {}  models {}", job.height, short(target_difficulty(&job.share_target.0)), job.models.len()));
+                        }
+                        st.height.store(job.height, Ordering::Relaxed);
+                        st.set_status("mining");
+                        *sh.job.write().unwrap() = Some(job);
+                        sh.generation.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(Msg::Ev(e)) => {
+                        if matches!(e, Event::Disconnected(_)) {
+                            *sh.job.write().unwrap() = None;
+                            sh.generation.fetch_add(1, Ordering::SeqCst);
+                        }
+                        st.pool_event(e, &lg)
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }));
+    }
+    Box::new(NebMiner { shared, handles })
+}
+
+/// Connects, logs in and reads messages for as long as the miner runs, moving to the next pool of
+/// the list (and back) on errors.
+fn run(sh: Arc<Shared>, route: Arc<crate::fee::Route>, sets: Vec<SharedDataset>, hash: [u8; 32], tx: Sender<Msg>) {
+    let mut idx = 0usize;
+    while !sh.stop.load(Ordering::SeqCst) {
+        let (generation, dest) = route.current();
+        let pool = dest.pools[idx % dest.pools.len()].clone();
+        let res = session(&sh, &pool, &dest.login, &dest.pass, &sets, &hash, &tx, &route, generation);
+        *sh.out.lock().unwrap() = None;
+        if let Err(e) = res {
+            let _ = tx.send(Msg::Ev(Event::Disconnected(format!("{pool}: {e}"))));
+        }
+        if route.generation() != generation {
+            idx = 0;
+            continue;
+        }
+        idx += 1;
+        for _ in 0..50 {
+            if sh.stop.load(Ordering::SeqCst) || route.generation() != generation {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// The text of an error of the pool: `[code, "message"]`.
+fn error_text(e: &Value) -> String {
+    match e.as_array() {
+        Some(a) => match (a.first().and_then(|c| c.as_i64()), a.get(1).and_then(|m| m.as_str())) {
+            (Some(c), Some(m)) => format!("{m} (code {c})"),
+            _ => e.to_string(),
+        },
+        None => e.get("message").and_then(|m| m.as_str()).map(String::from).unwrap_or_else(|| e.to_string()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn session(sh: &Shared, pool_s: &str, login: &str, pass: &str, sets: &[SharedDataset], hash: &[u8; 32], tx: &Sender<Msg>,
+    route: &crate::fee::Route, generation: u64) -> Result<(), String> {
+    let pool = parse_pool(pool_s)?;
+    let mut stream = open(&pool)?;
+    let write = |s: &mut Box<dyn crate::stratum::Duplex>, v: Value| -> Result<(), String> {
+        s.write_all(v.to_string().as_bytes()).map_err(|e| e.to_string())?;
+        s.write_all(b"\n").map_err(|e| e.to_string())?;
+        s.flush().map_err(|e| e.to_string())
+    };
+    write(&mut stream, json!({"id": 1, "method": "mining.subscribe", "params": [AGENT, "neb-pool/1"]}))?;
+    let (out_tx, out_rx): (Sender<Found>, Receiver<Found>) = mpsc::channel();
+    let mut session = Session::default();
+    let mut models = Models::default();
+    let mut target: Option<Target> = None;
+    let mut authorized = false;
+    let mut next_id = 10u64;
+    let mut pending: HashMap<u64, Instant> = HashMap::new();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 64 << 10];
+    let mut last_rx = Instant::now();
+    loop {
+        if sh.stop.load(Ordering::SeqCst) || route.generation() != generation {
+            return Ok(());
+        }
+        while let Ok(f) = out_rx.try_recv() {
+            next_id += 1;
+            pending.insert(next_id, Instant::now());
+            write(&mut stream, json!({"id": next_id, "method": "mining.submit", "params": [login, f.job, hex::encode(&f.extranonce2), f.time, f.nonce]}))?;
+        }
+        pending.retain(|_, t| t.elapsed() < Duration::from_secs(120));
+        if last_rx.elapsed() > Duration::from_secs(300) {
+            return Err("no data from the pool for 5 minutes".into());
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err("pool closed the connection".into()),
+            Ok(n) => {
+                last_rx = Instant::now();
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > MAX_LINE {
+                    return Err("pool sent an oversized message".into());
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=pos).collect();
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+            let err = v.get("error").filter(|e| !e.is_null());
+            match v.get("method").and_then(|m| m.as_str()) {
+                Some("mining.set_target") => {
+                    let t = v["params"].get(0).and_then(hex32).ok_or("set_target without a target")?;
+                    let _ = tx.send(Msg::Target(target_difficulty(&t)));
+                    target = Some(Target(t));
+                }
+                Some("mining.set_model") => models.keep(&v["params"], sets)?,
+                Some("mining.notify") => {
+                    let t = target.ok_or("the pool sent a job before a target")?;
+                    let j = v["params"].get(0).ok_or("notify without a job")?;
+                    let job = Job::parse(j, &models, &session, t)?;
+                    let clean = j.get("clean").and_then(|c| c.as_bool()).unwrap_or(true);
+                    let _ = tx.send(Msg::Job(Arc::new(job), clean));
+                }
+                Some(_) => {}
+                None => match v.get("id").and_then(|i| i.as_u64()) {
+                    Some(1) => {
+                        if let Some(e) = err {
+                            return Err(format!("subscribe refused: {}", error_text(e)));
+                        }
+                        let r = &v["result"];
+                        let theirs = r.get("dataset_hash").and_then(hex32).ok_or("subscribe answer without dataset_hash")?;
+                        if &theirs != hash {
+                            return Err(format!("the pool uses another dataset file (hash {}...): get the current {DATASET_FILE}", &hex::encode(theirs)[..12]));
+                        }
+                        session.extranonce1 = r.get("extranonce1").and_then(|x| x.as_str()).and_then(|s| hex::decode(s).ok()).ok_or("subscribe answer without extranonce1")?;
+                        session.extranonce2_size = r.get("extranonce2_size").and_then(|x| x.as_u64()).ok_or("subscribe answer without extranonce2_size")? as usize;
+                        if session.extranonce2_size < 4 || session.extranonce1.len() + session.extranonce2_size > 32 {
+                            return Err("the pool gives an extranonce this miner cannot use".into());
+                        }
+                        write(&mut stream, json!({"id": 2, "method": "mining.authorize", "params": [login, pass]}))?;
+                    }
+                    Some(2) => {
+                        if let Some(e) = err {
+                            return Err(format!("login refused: {}", error_text(e)));
+                        }
+                        if v.get("result").and_then(|r| r.as_bool()) != Some(true) {
+                            return Err("login refused".into());
+                        }
+                        authorized = true;
+                        *sh.out.lock().unwrap() = Some(out_tx.clone());
+                        let _ = tx.send(Msg::Ev(Event::Connected(pool_s.to_string())));
+                    }
+                    Some(id) if pending.remove(&id).is_some() => {
+                        let ev = match err {
+                            None if v.get("result").and_then(|r| r.as_bool()) == Some(true) => Event::Accepted,
+                            None => Event::Rejected("refused".into()),
+                            Some(e) => Event::Rejected(error_text(e)),
+                        };
+                        let _ = tx.send(Msg::Ev(ev));
+                    }
+                    _ => {}
+                },
+            }
+        }
+        let _ = authorized;
+    }
+}
+
+/// The models of a job, prepared for the engines once per job (the first thread to arrive does it).
+fn prepared<'a>(job: &'a Job, engines: &[Arc<Engine>]) -> &'a [(usize, Arc<Prepared>)] {
+    job.prepared.get_or_init(|| job.models.iter().map(|(d, m)| (*d, engines[*d].prepare(m))).collect())
+}
+
+fn worker(tid: usize, sh: Arc<Shared>, engines: Arc<[Arc<Engine>]>, log: Log) {
+    let mut workers: Vec<_> = engines.iter().map(|e| e.worker()).collect();
+    // extranonce2: the thread number, bytes of the clock, then a counter: no two threads repeat work
+    let salt = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0) ^ ((tid as u64) << 56) ^ std::process::id() as u64;
+    let mut counter = 0u32;
+    let mut reported = false;
+    while !sh.stop.load(Ordering::Relaxed) {
+        let seen = sh.generation.load(Ordering::SeqCst);
+        let Some(job) = sh.job.read().unwrap().clone() else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if job.models.iter().any(|(d, _)| *d >= engines.len()) {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        let parts = prepared(&job, &engines);
+        let mut en2 = vec![0u8; job.extranonce2_size];
+        let n = en2.len();
+        en2[0] = tid as u8;
+        let fill = (n - 4).saturating_sub(1).min(8);
+        en2[1..1 + fill].copy_from_slice(&salt.to_le_bytes()[..fill]);
+        en2[n - 4..].copy_from_slice(&counter.to_le_bytes());
+        counter = counter.wrapping_add(1);
+        let time = job.time_now();
+        let mut header = job.header(&en2, time, 0);
+        let mut nonce = 0u32;
+        'job: loop {
+            for _ in 0..BATCH {
+                header[76..80].copy_from_slice(&nonce.to_le_bytes());
+                let key = *blake3::hash(&header).as_bytes();
+                let a = match parts {
+                    [(w, one)] => workers[*w].attempt(one, &key, &job.share_target, &job.block_target),
+                    _ => combined_attempt(&mut workers, parts, &key, &job.share_target, &job.block_target),
+                };
+                if a.share || a.block {
+                    if let Some(out) = sh.out.lock().unwrap().as_ref() {
+                        let _ = out.send(Found { job: job.id.clone(), extranonce2: en2.clone(), time, nonce });
+                    }
+                }
+                nonce = nonce.wrapping_add(1);
+                if nonce == 0 {
+                    break 'job;
+                }
+            }
+            sh.attempts[tid].fetch_add(BATCH as u64, Ordering::Relaxed);
+            if sh.stop.load(Ordering::Relaxed) || sh.generation.load(Ordering::SeqCst) != seen || job.expired() {
+                break;
+            }
+            // a header time that is a minute old: take the clock again (and a new extranonce with it)
+            if job.time_now() > time.saturating_add(60) {
+                break;
+            }
+        }
+        if job.expired() && sh.generation.load(Ordering::SeqCst) == seen {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !reported {
+            reported = true;
+            for e in engines.iter() {
+                if e.stats().disabled {
+                    log("NEB: the fast engine disagreed with the reference and was switched off; mining with the reference");
+                }
+            }
+        }
+    }
+}
+
+/// Attempts per second on `threads` threads over `secs` seconds, on models made from a fixed seed.
+pub fn bench(threads: usize, secs: u64, log: Log) -> Result<f64, String> {
+    let data = load(&find_dataset().ok_or_else(|| format!("{DATASET_FILE} was not found next to the program (or give its place with --neb-dataset)"))?)?;
+    let engines = engines_for(&data.sets, &log);
+    let models: Vec<(usize, Arc<Model>)> = data.sets.iter().enumerate().map(|(i, d)| (i, Arc::new(Model::from_seed_arch(d.arch(), &[7u8; 32])))).collect();
+    let t0 = Instant::now();
+    let parts: Arc<Vec<(usize, Arc<Prepared>)>> = Arc::new(models.iter().map(|(d, m)| (*d, engines[*d].prepare(m))).collect());
+    log(&format!("models prepared in {:.1} s ({} engine)", t0.elapsed().as_secs_f64(), engines[0].active().name()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let total = Arc::new(AtomicU64::new(0));
+    let handles: Vec<_> = (0..threads.max(1)).map(|t| {
+        let (engines, parts, stop, total) = (engines.clone(), parts.clone(), stop.clone(), total.clone());
+        std::thread::spawn(move || {
+            let mut workers: Vec<_> = engines.iter().map(|e| e.worker()).collect();
+            let none = Target([0u8; 32]);
+            let mut header = [0u8; 80];
+            header[0] = t as u8;
+            let mut nonce = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                header[76..80].copy_from_slice(&nonce.to_le_bytes());
+                let key = *blake3::hash(&header).as_bytes();
+                match parts.as_slice() {
+                    [(w, one)] => workers[*w].attempt(one, &key, &none, &none),
+                    p => combined_attempt(&mut workers, p, &key, &none, &none),
+                };
+                nonce = nonce.wrapping_add(1);
+                total.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+    }).collect();
+    let t0 = Instant::now();
+    std::thread::sleep(Duration::from_secs(secs.max(1)));
+    stop.store(true, Ordering::SeqCst);
+    let el = t0.elapsed().as_secs_f64();
+    for h in handles {
+        let _ = h.join();
+    }
+    Ok(total.load(Ordering::Relaxed) as f64 / el)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn difficulty_of_targets() {
+        assert!((target_difficulty(&[0xff; 32]) - 1.0).abs() < 1e-9);
+        let mut t = [0xffu8; 32];
+        t[31] = 0;
+        assert!((target_difficulty(&t) - 256.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pool_errors_read_as_text() {
+        assert_eq!(error_text(&json!([23, "low difficulty share"])), "low difficulty share (code 23)");
+        assert_eq!(error_text(&json!({"message": "x"})), "x");
+    }
+}

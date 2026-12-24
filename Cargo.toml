@@ -8,6 +8,10 @@ edition = "2024"
 # Pearl (PRL) proof-of-useful-work: upstream proof construction and checking (ISC licence)
 zk-pow = { git = "https://github.com/pearl-research-labs/pearl", rev = "38dd764" }
 pearl-blake3 = { git = "https://github.com/pearl-research-labs/pearl", rev = "38dd764", features = ["serde"] }
+# NEB: the project's own proof-of-work code (C reference and the optimised CPU engines), Apache-2.0
+neb-pow = { git = "https://github.com/SilasEigen/neb", rev = "9ee2cdc19d1665cdfcb6b55f4e2ec24766d75c63" }
+neb-engines = { git = "https://github.com/SilasEigen/neb", rev = "9ee2cdc19d1665cdfcb6b55f4e2ec24766d75c63" }
+neb-block = { git = "https://github.com/SilasEigen/neb", rev = "9ee2cdc19d1665cdfcb6b55f4e2ec24766d75c63" }
 primitive-types = "0.12.1"
 bincode = "1.3.3"
 rayon = "1.10"

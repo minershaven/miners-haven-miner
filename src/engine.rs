@@ -45,6 +45,8 @@ pub enum Algo {
     MercaHash,
     /// Havenite (HAVN), CPU side: Yespower 1.0 (N=2048, r=32, "Havenite/Yespower/v1") over Bitcoin-style stratum
     Yespower,
+    /// NEB: nebhash (a small training step on the network's models) over the neb-pool/1 protocol, CPU
+    NebHash,
     /// Epic Cash (EPIC), CPU side: standard RandomX over Epic's own stratum (pre_pow header, big-endian nonce)
     EpicRandomX,
     /// Epic Cash (EPIC), graphics card side: ProgPoW 0.9.2 (Parity's version) over Epic's stratum
@@ -86,6 +88,7 @@ impl Algo {
             Algo::Etchash => "Etchash",
             Algo::MercaHash => "MercaHash V2",
             Algo::Yespower => "Yespower",
+            Algo::NebHash => "nebhash",
             Algo::EpicRandomX => "RandomX (Epic)",
             Algo::EpicProgPow => "ProgPoW (Epic)",
             Algo::EpicBoth => "RandomX + ProgPoW (Epic)",
@@ -144,6 +147,8 @@ pub const COINS: &[Coin] = &[
     // Havenite mines with two algorithms: KawPoW on graphics cards, Yespower on processors
     Coin { id: "havn", symbol: "HAVN", name: "Havenite (KawPoW)", algo: Algo::KawPow, port: 3731, us: true, mh: true },
     Coin { id: "havn-yespower", symbol: "HAVN", name: "Havenite (Yespower)", algo: Algo::Yespower, port: 3751, us: true, mh: true },
+    // not live on the Miners Haven pools yet
+    Coin { id: "neb", symbol: "NEB", name: "NEB", algo: Algo::NebHash, port: 3971, us: false, mh: false },
     // Epic Cash mines with two algorithms too: RandomX on processors, ProgPoW on graphics cards (EU server only)
     Coin { id: "epic", symbol: "EPIC", name: "Epic Cash (RandomX)", algo: Algo::EpicRandomX, port: 3791, us: false, mh: true },
     Coin { id: "epic-progpow", symbol: "EPIC", name: "Epic Cash (ProgPoW)", algo: Algo::EpicProgPow, port: 3811, us: false, mh: true },
@@ -462,6 +467,7 @@ impl Engine {
             Algo::Bc3Hash => crate::bc3miner::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::MercaHash => crate::mcaminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Yespower => crate::yespowerminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::NebHash => crate::nebminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::EpicRandomX => crate::epicminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::EpicBoth => crate::epicboth::start(&cfg, stats.clone(), log.clone()),

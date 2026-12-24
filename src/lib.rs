@@ -35,5 +35,6 @@ pub mod exccminer;
 pub mod btczminer;
 pub mod verus;
 pub mod verusminer;
+pub mod nebminer;
 pub mod yespower;
 pub mod yespowerminer;
