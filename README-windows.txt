@@ -1,12 +1,17 @@
-Miners Haven Miner 2.31  -  theminershaven.org
+Miners Haven Miner 2.31.1  -  theminershaven.org
 =============================================
+
+NEW IN 2.31.1
+  The Miners Haven NEB pool is open (EU server, 2% fee, PPLNS and SOLO). Pick "NEB" in the app, or
+      mhminer.exe --coin neb --wallet neb1...youraddress        (START-NEB.bat; add --solo for SOLO)
+  and the miner picks the pool and port for you (theminershaven.org:3971 PPLNS, 3981 SOLO).
+  Your NVIDIA card does the mining; add --threads N to mine on N processor threads as well.
 
 NEW IN 2.31
   NEB (nebhash) on NVIDIA graphics cards and on the processor, for pools that speak the NEB pool
   protocol (neb-pool/1). An RTX 5060 Ti does about 515 kH/s at 97 W; a processor about 6 kH/s per
   thread. Needs an RTX 20 series, GTX 16 series or newer NVIDIA card (AMD cards: processor only).
-  The Miners Haven NEB pool is not open yet, so for now give a pool yourself: in the app pick
-  "Other pool" and the algorithm "nebhash"; on the command line
+  For another pool: in the app pick "Other pool" and the algorithm "nebhash"; on the command line
       mhminer.exe --coin neb -o POOL:PORT -w neb1...youraddress
   The card does the mining; add --threads N to mine on N processor threads as well. The file
   neb-datasets.bin (the network's data, in this folder) must stay next to the program. Every
@@ -102,7 +107,7 @@ COINS
                               both, taking turns block by block: epic-both
                               Wallet: your Epicbox address (es..., optionally @domain). EU server only.
   On your graphics card (GPU): BC3 (BitcoinIII, BC3Hash) - also runs on the processor
-  On your NVIDIA graphics card: NEB (nebhash) - also runs on the processor; other pools only for now (--pool)
+  On your NVIDIA graphics card: NEB (nebhash) - also runs on the processor. EU server only.
   On your NVIDIA graphics card: EXCC (ExchangeCoin, Equihash 144,5) - needs 3 GB of graphics memory or more
   On your NVIDIA graphics card: BTCZ (BitcoinZ, Equihash 144,5 Zhash) - needs 3 GB of graphics memory or more
   On your graphics card (GPU): VEIL (Veil, ProgPoW) - needs 4 GB of graphics memory or more; EU server only

@@ -147,8 +147,8 @@ pub const COINS: &[Coin] = &[
     // Havenite mines with two algorithms: KawPoW on graphics cards, Yespower on processors
     Coin { id: "havn", symbol: "HAVN", name: "Havenite (KawPoW)", algo: Algo::KawPow, port: 3731, us: true, mh: true },
     Coin { id: "havn-yespower", symbol: "HAVN", name: "Havenite (Yespower)", algo: Algo::Yespower, port: 3751, us: true, mh: true },
-    // not live on the Miners Haven pools yet
-    Coin { id: "neb", symbol: "NEB", name: "NEB", algo: Algo::NebHash, port: 3971, us: false, mh: false },
+    // NEB: NVIDIA cards and the processor (EU server only)
+    Coin { id: "neb", symbol: "NEB", name: "NEB", algo: Algo::NebHash, port: 3971, us: false, mh: true },
     // Epic Cash mines with two algorithms too: RandomX on processors, ProgPoW on graphics cards (EU server only)
     Coin { id: "epic", symbol: "EPIC", name: "Epic Cash (RandomX)", algo: Algo::EpicRandomX, port: 3791, us: false, mh: true },
     Coin { id: "epic-progpow", symbol: "EPIC", name: "Epic Cash (ProgPoW)", algo: Algo::EpicProgPow, port: 3811, us: false, mh: true },
@@ -568,7 +568,7 @@ mod port_tests {
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
             ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711),
-            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891), ("q512", 3911), ("qbtc", 3951)];
+            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891), ("q512", 3911), ("qbtc", 3951), ("neb", 3971)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }
