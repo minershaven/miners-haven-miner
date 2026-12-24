@@ -30,6 +30,8 @@ pub const DATASET_FILE: &str = "neb-datasets.bin";
 const KEEP_MODELS: usize = 8;
 /// A line of the pool can carry the weights of a model in hex.
 const MAX_LINE: usize = 16 << 20;
+/// Hits of one scan of a card that are checked and sent.
+const MAX_HITS_PER_SCAN: usize = 8;
 /// Attempts between two looks at the job.
 const BATCH: u32 = 8;
 
@@ -745,7 +747,11 @@ fn gpu_worker(slot: usize, counter_at: usize, card: crate::cuda::Device, sh: Arc
                 Err(e) => { log(&format!("{name}: {e}")); std::thread::sleep(Duration::from_secs(5)); break; }
             };
             let took = t.elapsed().as_secs_f64();
-            for nonce in hits {
+            // A scan with many hits means the pool's target is still far too easy for this card (a new
+            // connection starts easy). Checking and sending them all would take longer than the scan and
+            // only run into the pool's submit limit: send a few and scan less until the target moves.
+            let flood = hits.len() > MAX_HITS_PER_SCAN;
+            for nonce in hits.into_iter().take(MAX_HITS_PER_SCAN) {
                 let mut hd = header;
                 hd[76..80].copy_from_slice(&nonce.to_le_bytes());
                 let ticket = reference_ticket(&mut bufs, &job.models, &sets, blake3::hash(&hd).as_bytes());
@@ -777,7 +783,9 @@ fn gpu_worker(slot: usize, counter_at: usize, card: crate::cuda::Device, sh: Arc
                 }
             }
             // scans of about a fifth of a second: short enough to follow a new job quickly
-            if took < 0.1 && capacity < gpu.capacity {
+            if flood {
+                capacity = (capacity / 4).max(1 << 12);
+            } else if took < 0.1 && capacity < gpu.capacity {
                 capacity = (capacity * 2).min(gpu.capacity);
             } else if took > 0.4 && capacity > 1 << 12 {
                 capacity /= 2;
