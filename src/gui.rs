@@ -34,7 +34,7 @@ const INPUT: Color32 = Color32::from_rgb(0x05, 0x09, 0x16);
 const PLACEHOLDER: Color32 = Color32::from_rgb(0x4a, 0x58, 0x78);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
-const ALGOS: [(&str, engine::Algo, &str); 26] = [
+const ALGOS: [(&str, engine::Algo, &str); 27] = [
     ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (Monero, QRL)"),
     ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (Ravencoin, Neoxa)"),
     ("firopow", engine::Algo::FiroPow, "FiroPoW  -  GPU  (Firo)"),
@@ -54,6 +54,7 @@ const ALGOS: [(&str, engine::Algo, &str); 26] = [
     ("etchash", engine::Algo::Etchash, "Etchash  -  GPU  (Ethereum Classic)"),
     ("mercahash", engine::Algo::MercaHash, "MercaHash V2  -  GPU + CPU  (Mercatura)"),
     ("yespower", engine::Algo::Yespower, "Yespower  -  CPU  (Havenite)"),
+    ("nebhash", engine::Algo::NebHash, "nebhash  -  NVIDIA GPU + CPU  (NEB)"),
     ("epic-randomx", engine::Algo::EpicRandomX, "RandomX  -  CPU  (Epic Cash)"),
     ("epic-progpow", engine::Algo::EpicProgPow, "ProgPoW  -  GPU  (Epic Cash)"),
     ("epic-both", engine::Algo::EpicBoth, "RandomX + ProgPoW  -  CPU + GPU, taking turns  (Epic Cash)"),
@@ -376,7 +377,7 @@ impl App {
             return;
         }
         let gpu_capable = algo.gpu_capable() && !self.gpus.is_empty();
-        if matches!(algo, engine::Algo::QPow | engine::Algo::Bc3Hash | engine::Algo::MercaHash) && (none_ticked || !gpu_capable) && self.s.threads == 0 {
+        if matches!(algo, engine::Algo::QPow | engine::Algo::Bc3Hash | engine::Algo::MercaHash | engine::Algo::NebHash) && (none_ticked || !gpu_capable) && self.s.threads == 0 {
             self.error = Some("Pick at least one CPU thread or a graphics card.".into());
             return;
         }
@@ -452,6 +453,7 @@ fn wallet_warning(coin: &str, w: &str) -> Option<String> {
         "havn" | "havn-yespower" if !w.starts_with('H') => Some("That doesn't look like a Havenite address (they start with H).".into()),
         "epic" | "epic-progpow" | "epic-both" if !(w.starts_with("es") && w.split('@').next().map(|k| k.len()) == Some(52)) =>
             Some("That doesn't look like an Epic Cash Epicbox address (52 characters starting with es, optionally followed by @domain).".into()),
+        "neb" if !(w.starts_with("neb1") && w.len() >= 62) => Some("That doesn't look like a NEB address (they start with neb1).".into()),
         "slnt" if !(w.len() == 34 && w.starts_with('S')) => Some("That doesn't look like a SealNet address (they start with S).".into()),
         "nemb" if !(w.len() == 34 && w.starts_with('N')) => Some("That doesn't look like a Nember address (they start with N).".into()),
         "qbtc" if !w.starts_with("bc1") => Some("That doesn't look like a Qubitcoin address (they start with bc1).".into()),

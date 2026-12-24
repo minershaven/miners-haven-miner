@@ -272,6 +272,9 @@ struct Found {
     extranonce2: Vec<u8>,
     time: u32,
     nonce: u32,
+    ticket: [u8; 32],
+    /// Meets the block target: sent whatever the pool target has become.
+    block: bool,
 }
 
 struct Shared {
@@ -338,7 +341,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
     };
     log(&format!("NEB: dataset file loaded ({} datasets, hash {}...)", data.sets.len(), &hex::encode(data.hash)[..12]));
     for c in &cards {
-        log(&format!("GPU{} {}", c.index, c.name));
+        log(&format!("GPU{} {}", c.info.index, c.info.name));
     }
     // the processor's own table engine takes memory and a few seconds per block: only when it mines
     let engines: Arc<[Arc<Engine>]> = if threads > 0 { engines_for(&data.sets, &log) } else { Vec::new().into() };
@@ -359,11 +362,25 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
         handles.push(std::thread::spawn(move || gpu_worker(slot, threads + slot, card, sh, sets, lg)));
     }
     if !cards.is_empty() {
-        let (sh, st, cs) = (shared.clone(), stats.clone(), cards.clone());
+        let (sh, st, lg, cs) = (shared.clone(), stats.clone(), log.clone(), cards.clone());
         handles.push(std::thread::spawn(move || {
+            let sensors = crate::gpu::sensors::Sensors::new();
+            let mut hot = Instant::now() - Duration::from_secs(600);
             while !sh.stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_secs(2));
-                let lines = cs.iter().enumerate().map(|(i, c)| format!("GPU{} {}   {:>11}", c.index, c.name, crate::engine::hr(*sh.gpu_rates[i].lock().unwrap()))).collect();
+                let mut lines = Vec::new();
+                let mut hottest = 0u32;
+                for (i, c) in cs.iter().enumerate() {
+                    let g = &c.info;
+                    let rd = sensors.read(g.nvidia, g.pci_bus, g.nvidia_index);
+                    hottest = hottest.max(rd.temp_c.unwrap_or(0));
+                    lines.push(format!("GPU{} {}   {:>11}   {}", g.index, g.name, crate::engine::hr(*sh.gpu_rates[i].lock().unwrap()), rd.text()));
+                    if rd.temp_c.unwrap_or(0) >= 85 && hot.elapsed() > Duration::from_secs(300) {
+                        hot = Instant::now();
+                        lg(&format!("GPU{} is running hot ({}C) - check its fans and airflow", g.index, rd.temp_c.unwrap()));
+                    }
+                }
+                st.gpu_temp.store(hottest as u64, Ordering::Relaxed);
                 *st.devices.lock().unwrap() = lines;
             }
         }));
@@ -459,6 +476,7 @@ fn session(sh: &Shared, pool_s: &str, login: &str, pass: &str, sets: &[SharedDat
     let mut models = Models::default();
     let mut target: Option<Target> = None;
     let mut authorized = false;
+    let mut last_job = String::new();
     let mut next_id = 10u64;
     let mut pending: HashMap<u64, Instant> = HashMap::new();
     let mut buf: Vec<u8> = Vec::new();
@@ -469,6 +487,10 @@ fn session(sh: &Shared, pool_s: &str, login: &str, pass: &str, sets: &[SharedDat
             return Ok(());
         }
         while let Ok(f) = out_rx.try_recv() {
+            // found just before the pool sent this job again behind a harder target: the pool would refuse it
+            if !f.block && last_job == f.job && target.map(|t| !t.admits(&f.ticket)).unwrap_or(false) {
+                continue;
+            }
             next_id += 1;
             pending.insert(next_id, Instant::now());
             write(&mut stream, json!({"id": next_id, "method": "mining.submit", "params": [login, f.job, hex::encode(&f.extranonce2), f.time, f.nonce]}))?;
@@ -504,6 +526,7 @@ fn session(sh: &Shared, pool_s: &str, login: &str, pass: &str, sets: &[SharedDat
                     let t = target.ok_or("the pool sent a job before a target")?;
                     let j = v["params"].get(0).ok_or("notify without a job")?;
                     let job = Job::parse(j, &models, &session, t)?;
+                    last_job = job.id.clone();
                     let clean = j.get("clean").and_then(|c| c.as_bool()).unwrap_or(true);
                     let _ = tx.send(Msg::Job(Arc::new(job), clean));
                 }
@@ -594,7 +617,7 @@ fn worker(tid: usize, sh: Arc<Shared>, engines: Arc<[Arc<Engine>]>, log: Log) {
                 };
                 if a.share || a.block {
                     if let Some(out) = sh.out.lock().unwrap().as_ref() {
-                        let _ = out.send(Found { job: job.id.clone(), extranonce2: en2.clone(), time, nonce });
+                        let _ = out.send(Found { job: job.id.clone(), extranonce2: en2.clone(), time, nonce, ticket: a.ticket, block: a.block });
                     }
                 }
                 nonce = nonce.wrapping_add(1);
@@ -625,9 +648,22 @@ fn worker(tid: usize, sh: Arc<Shared>, engines: Arc<[Arc<Engine>]>, log: Log) {
     }
 }
 
-/// The NVIDIA cards NEB can use (`wanted` empty: all of them), by the driver's numbering.
-pub fn cards(wanted: &[usize]) -> Vec<crate::cuda::Device> {
-    crate::cuda::devices().into_iter().filter(|d| d.capability >= (7, 5) && (wanted.is_empty() || wanted.contains(&d.index))).collect()
+/// A card NEB can mine on: an NVIDIA card of compute capability 7.5 or later (RTX 20, GTX 16 and newer).
+#[derive(Clone)]
+pub struct Card {
+    /// The card as the rest of the miner lists it (its number there is the one `--gpu` takes).
+    pub info: crate::gpu::cl::GpuInfo,
+    /// Its number in the NVIDIA driver's own list.
+    cuda: usize,
+}
+
+/// The cards NEB can use (`wanted` empty: all of them).
+pub fn cards(wanted: &[usize]) -> Vec<Card> {
+    let driver = crate::cuda::devices();
+    crate::gpu::list_gpus().into_iter().filter(|g| g.nvidia && (wanted.is_empty() || wanted.contains(&g.index))).filter_map(|g| {
+        let d = g.pci_bus.and_then(|bus| driver.iter().find(|d| d.pci_bus == Some(bus))).or_else(|| driver.get(g.nvidia_index))?;
+        (d.capability >= (7, 5)).then(|| Card { cuda: d.index, info: g })
+    }).collect()
 }
 
 /// The ticket of an attempt by the C reference: what the network itself computes.
@@ -689,10 +725,10 @@ fn gpu_rows<'a>(job: &'a Job, sets: &[SharedDataset]) -> &'a Result<Vec<Arc<Rows
     })
 }
 
-fn gpu_worker(slot: usize, counter_at: usize, card: crate::cuda::Device, sh: Arc<Shared>, sets: Vec<SharedDataset>, log: Log) {
-    let name = format!("GPU{}", card.index);
+fn gpu_worker(slot: usize, counter_at: usize, card: Card, sh: Arc<Shared>, sets: Vec<SharedDataset>, log: Log) {
+    let name = format!("GPU{}", card.info.index);
     let mut capacity = 1u32 << 18;
-    let mut gpu = match NebGpu::open(card.index, 1 << 20) {
+    let mut gpu = match NebGpu::open(card.cuda, 1 << 20) {
         Ok(g) => g,
         Err(e) => { log(&format!("{name}: could not start: {e}")); return; }
     };
@@ -757,7 +793,7 @@ fn gpu_worker(slot: usize, counter_at: usize, card: crate::cuda::Device, sh: Arc
                 let ticket = reference_ticket(&mut bufs, &job.models, &sets, blake3::hash(&hd).as_bytes());
                 if job.share_target.admits(&ticket) || job.block_target.admits(&ticket) {
                     if let Some(out) = sh.out.lock().unwrap().as_ref() {
-                        let _ = out.send(Found { job: job.id.clone(), extranonce2: en2.clone(), time, nonce });
+                        let _ = out.send(Found { job: job.id.clone(), extranonce2: en2.clone(), time, nonce, ticket, block: job.block_target.admits(&ticket) });
                     }
                 } else {
                     wrong += 1;
@@ -856,8 +892,8 @@ pub fn bench_gpu(wanted: &[usize], secs: u64, log: Log) -> Result<f64, String> {
     header[4] = 0x5a;
     let mut sum = 0.0;
     for card in cards(wanted) {
-        let name = format!("GPU{} {}", card.index, card.name);
-        let mut gpu = match NebGpu::open(card.index, 1 << 20) {
+        let name = format!("GPU{} {}", card.info.index, card.info.name);
+        let mut gpu = match NebGpu::open(card.cuda, 1 << 20) {
             Ok(g) => g,
             Err(e) => { log(&format!("{name}: could not start: {e}")); continue; }
         };

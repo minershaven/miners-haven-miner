@@ -1,5 +1,17 @@
-Miners Haven Miner 2.30  -  theminershaven.org
+Miners Haven Miner 2.31  -  theminershaven.org
 =============================================
+
+NEW IN 2.31
+  NEB (nebhash) on NVIDIA graphics cards and on the processor, for pools that speak the NEB pool
+  protocol (neb-pool/1). An RTX 5060 Ti does about 515 kH/s at 97 W; a processor about 6 kH/s per
+  thread. Needs an RTX 20 series, GTX 16 series or newer NVIDIA card (AMD cards: processor only).
+  The Miners Haven NEB pool is not open yet, so for now give a pool yourself: in the app pick
+  "Other pool" and the algorithm "nebhash"; on the command line
+      mhminer.exe --coin neb -o POOL:PORT -w neb1...youraddress
+  The card does the mining; add --threads N to mine on N processor threads as well. The file
+  neb-datasets.bin (the network's data, in this folder) must stay next to the program. Every
+  card is checked against the network's own reference code when it starts, and every share a
+  card finds is checked on the processor before it is sent.
 
 NEW IN 2.30
   Epic Cash on the processor and the graphics cards together. Epic blocks take turns between
@@ -90,6 +102,7 @@ COINS
                               both, taking turns block by block: epic-both
                               Wallet: your Epicbox address (es..., optionally @domain). EU server only.
   On your graphics card (GPU): BC3 (BitcoinIII, BC3Hash) - also runs on the processor
+  On your NVIDIA graphics card: NEB (nebhash) - also runs on the processor; other pools only for now (--pool)
   On your NVIDIA graphics card: EXCC (ExchangeCoin, Equihash 144,5) - needs 3 GB of graphics memory or more
   On your NVIDIA graphics card: BTCZ (BitcoinZ, Equihash 144,5 Zhash) - needs 3 GB of graphics memory or more
   On your graphics card (GPU): VEIL (Veil, ProgPoW) - needs 4 GB of graphics memory or more; EU server only

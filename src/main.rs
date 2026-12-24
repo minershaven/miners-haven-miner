@@ -10,7 +10,7 @@ use std::sync::Arc;
 struct Args {
     /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), epic-both (Epic Cash, processor and graphics cards taking turns block by block), nemb (Nember, EmberPow), q512 (Q512, processor), qbtc (Qubitcoin, graphics cards), firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
-    /// dgb-skein and dgb-qubit work with --pool only.
+    /// dgb-skein, dgb-qubit and neb (NEB: NVIDIA cards and processor; keep neb-datasets.bin next to the program) work with --pool only.
     #[arg(long, default_value = "qrl")]
     coin: String,
 
@@ -278,7 +278,7 @@ fn main() {
         std::process::exit(2);
     };
     if args.pool.is_empty() && !coin.mh {
-        eprintln!("Miners Haven no longer runs a {} pool; use --pool to mine it on another pool.", coin.name);
+        eprintln!("Miners Haven does not run a {} pool at the moment; use --pool to mine it on another pool.", coin.name);
         std::process::exit(2);
     }
     let pools = if args.pool.is_empty() {

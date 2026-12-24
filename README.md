@@ -31,9 +31,12 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | Bitcoin Knots Cash (XBTC) | BLAKE2b | GPU (low-difficulty GPU port; BLAKE2b ASICs use the pool directly) |
 | Ethereum Classic (ETC) | Etchash | GPU with 6 GB or more |
 | Mercatura (MCA) | MercaHash V2 | GPU (16 MB of graphics memory per hash in flight) and CPU |
+| NEB | nebhash (neb-pool/1 pools) | NVIDIA GPU (RTX 20 / GTX 16 series or newer) and CPU; with `--pool` only for now |
 
 The Veil pool runs on the EU server only for now.
 Epic Cash wallets are Epicbox addresses (52 characters starting with `es`, optionally `@domain`); the Epic pools run on the EU server only. Epic blocks take turns between RandomX and ProgPoW; `epic-both` mines each block with the hardware that can find it, and the single modes rest during the other algorithm's blocks.
+
+NEB mines over the NEB pool protocol (`neb-pool/1`): `mhminer --coin neb -o POOL:PORT -w neb1...`. The card does the work (about 515 kH/s on an RTX 5060 Ti); `--threads N` adds processor threads (about 6 kH/s each). The network's data file `neb-datasets.bin` ships in the release packages and must stay next to the program (or give its place with `--neb-dataset`); it is the file of the NEB project's release, and the miner refuses a pool whose dataset hash differs. The kernels and the reference code are the NEB project's own (Apache-2.0, https://github.com/SilasEigen/neb); each card is checked against the reference at start and every hit is checked again on the processor before it is sent. The Miners Haven NEB pool is not open yet.
 
 DigiByte Skein and Qubit (GPU) are still in the miner for other pools; Miners Haven no longer runs those two pools.
 
