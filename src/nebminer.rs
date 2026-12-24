@@ -285,6 +285,14 @@ struct Shared {
     attempts: Vec<AtomicU64>,
     gpu_rates: Vec<Mutex<f64>>,
     fast_cache: FastCache,
+    /// The processor threads' lookup tables for the current model state.
+    cpu_fast: Mutex<Option<Arc<CpuFast>>>,
+    /// Set when the processor lookup failed a check against the reference.
+    cpu_fast_off: AtomicBool,
+    /// The note about a processor too slow for the pair tables has been logged.
+    cpu_pair_note: AtomicBool,
+    /// The NEB project's engines for full evaluation, made when first needed.
+    engines: OnceLock<Arc<[Arc<Engine>]>>,
     out: Mutex<Option<Sender<Found>>>,
 }
 
@@ -330,6 +338,10 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
         attempts: (0..threads + cards.len()).map(|_| AtomicU64::new(0)).collect(),
         gpu_rates: cards.iter().map(|_| Mutex::new(0.0)).collect(),
         fast_cache: Mutex::new(None),
+        cpu_fast: Mutex::new(None),
+        cpu_fast_off: AtomicBool::new(false),
+        cpu_pair_note: AtomicBool::new(false),
+        engines: OnceLock::new(),
         out: Mutex::new(None),
     });
     let mut handles = Vec::new();
@@ -345,8 +357,6 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
     for c in &cards {
         log(&format!("GPU{} {}", c.info.index, c.info.name));
     }
-    // the processor's own table engine takes memory and a few seconds per block: only when it mines
-    let engines: Arc<[Arc<Engine>]> = if threads > 0 { engines_for(&data.sets, &log) } else { Vec::new().into() };
     if threads > 0 {
         log(&format!("CPU: {threads} threads"));
     }
@@ -356,8 +366,8 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
         handles.push(std::thread::spawn(move || run(sh, r, sets, hash, tx)));
     }
     for t in 0..threads {
-        let (sh, en, lg) = (shared.clone(), engines.clone(), log.clone());
-        handles.push(std::thread::spawn(move || worker(t, sh, en, lg)));
+        let (sh, sets, lg) = (shared.clone(), data.sets.clone(), log.clone());
+        handles.push(std::thread::spawn(move || worker(t, threads, sh, sets, lg)));
     }
     for (slot, card) in cards.iter().cloned().enumerate() {
         let (sh, sets, lg) = (shared.clone(), data.sets.clone(), log.clone());
@@ -582,23 +592,164 @@ fn prepared<'a>(job: &'a Job, engines: &[Arc<Engine>]) -> &'a [(usize, Arc<Prepa
     job.prepared.get_or_init(|| job.models.iter().map(|(d, m)| (*d, engines[*d].prepare(m))).collect())
 }
 
-fn worker(tid: usize, sh: Arc<Shared>, engines: Arc<[Arc<Engine>]>, log: Log) {
-    let mut workers: Vec<_> = engines.iter().map(|e| e.worker()).collect();
+/// The lookup tables of one model state for the processor threads: the tables of cuda::neb_fast_gpu::Tables plus
+/// the pair digests, which the threads build together, row by row, before they mine.
+struct CpuFast {
+    hashes: Vec<[u8; 32]>,
+    tables: Vec<Arc<crate::cuda::neb_fast_gpu::Tables>>,
+    pairs: Vec<PairRows>,
+}
+
+struct PairRows {
+    /// Whether the pair table of this slot is built (it is not when building it would take most of a block).
+    wanted: bool,
+    data: Vec<std::sync::atomic::AtomicU32>,
+    done: Vec<AtomicBool>,
+    next: std::sync::atomic::AtomicU32,
+    /// Set when the first rows show that the whole table would take about as long as a block: the rows built so
+    /// far stay in use, no more are built.
+    abandon: AtomicBool,
+}
+
+fn pair_row_start(a: usize, live: usize) -> usize {
+    a * live - a * a.saturating_sub(1) / 2
+}
+
+impl CpuFast {
+    fn new(hashes: Vec<[u8; 32]>, tables: Vec<Arc<crate::cuda::neb_fast_gpu::Tables>>, threads: usize) -> CpuFast {
+        use std::sync::atomic::AtomicU32;
+        let pairs = tables.iter().map(|t| {
+            // about 4 ns per entry of a pair on a desktop core; a block lasts about a minute
+            let cost = t.pairs() as f64 * (t.ent_idx.len() as f64 / t.live.max(1) as f64) * 4e-9 / threads.max(1) as f64;
+            let wanted = t.with_pairs() && cost < 120.0;
+            PairRows {
+                wanted,
+                data: if wanted { (0..8 * t.pairs()).map(|_| AtomicU32::new(0)).collect() } else { Vec::new() },
+                done: if wanted { (0..t.live).map(|_| AtomicBool::new(false)).collect() } else { Vec::new() },
+                next: AtomicU32::new(0),
+                abandon: AtomicBool::new(false),
+            }
+        }).collect();
+        CpuFast { hashes, tables, pairs }
+    }
+
+    /// Builds pair row `a` of slot `s`: the digest of (a, b) is the digest of a alone, changed at b's entries.
+    fn build_row(&self, s: usize, a: usize, dense: &mut [i32]) {
+        let (t, pr) = (&self.tables[s], &self.pairs[s]);
+        let clip = |v: i32| v.clamp(-256, 256) as u32;
+        let row = |r: usize| t.row_off[r] as usize..t.row_off[r + 1] as usize;
+        for e in row(a) {
+            dense[t.ent_idx[e] as usize] = t.ent_val[e];
+        }
+        let base: [u32; 8] = t.single[8 * a..8 * a + 8].try_into().unwrap();
+        let start = pair_row_start(a, t.live);
+        for b in a..t.live {
+            let mut d = base;
+            for e in row(b) {
+                let f = t.ent_idx[e] as usize;
+                let (c, ga) = (t.cst[f], dense[f]);
+                let k = t.lane[f] as usize;
+                d[k] = d[k].wrapping_add((clip(ga + t.ent_val[e]) ^ c).wrapping_sub(clip(ga) ^ c));
+            }
+            let at = 8 * (start + b - a);
+            for (i, w) in d.iter().enumerate() {
+                pr.data[at + i].store(*w, Ordering::Relaxed);
+            }
+        }
+        for e in row(a) {
+            dense[t.ent_idx[e] as usize] = 0;
+        }
+        pr.done[a].store(true, Ordering::Release);
+    }
+
+    /// The digest of the attempt `key` on slot `s`, or `None` when it is not one the tables answer.
+    fn digest(&self, s: usize, key: &[u8; 32]) -> Option<[u8; 32]> {
+        let (t, pr) = (&self.tables[s], &self.pairs[s]);
+        let (mut a, mut b, mut count) = (0usize, 0usize, 0);
+        for i in neb_pow::shares::slot_indices(key, s, t.n) {
+            let l = t.live_of[i as usize];
+            if l != 0xFFFF {
+                match count {
+                    0 => a = l as usize,
+                    1 => b = l as usize,
+                    _ => return None,
+                }
+                count += 1;
+            }
+        }
+        let mut out = [0u8; 32];
+        match count {
+            0 | 1 => {
+                let at = 8 * if count == 0 { t.live } else { a };
+                for k in 0..8 {
+                    out[4 * k..4 * k + 4].copy_from_slice(&t.single[at + k].to_le_bytes());
+                }
+            }
+            _ => {
+                let (lo, hi) = (a.min(b), a.max(b));
+                if !pr.wanted || !pr.done[lo].load(Ordering::Acquire) {
+                    return None;
+                }
+                let at = 8 * (pair_row_start(lo, t.live) + hi - lo);
+                for k in 0..8 {
+                    out[4 * k..4 * k + 4].copy_from_slice(&pr.data[at + k].load(Ordering::Relaxed).to_le_bytes());
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The ticket of the attempt `key`, or `None` when it is skipped.
+    fn ticket(&self, key: &[u8; 32]) -> Option<[u8; 32]> {
+        if self.tables.len() == 1 {
+            let d = self.digest(0, key)?;
+            let mut h = blake3::Hasher::new();
+            h.update(&d);
+            h.update(key);
+            return Some(*h.finalize().as_bytes());
+        }
+        let d0 = self.digest(0, key)?;
+        let d1 = self.digest(1, key)?;
+        Some(combined_ticket(&[d0, d1], key))
+    }
+}
+
+/// The lookup tables for a job's models, or `None` when the processor threads mine it by full evaluation (the
+/// lookup failed its check earlier, the job has more than two models, or the models are untrained).
+fn cpu_fast(sh: &Shared, job: &Job, sets: &[SharedDataset], threads: usize) -> Option<Arc<CpuFast>> {
+    if sh.cpu_fast_off.load(Ordering::Relaxed) || job.models.len() > 2 {
+        return None;
+    }
+    let hashes: Vec<[u8; 32]> = job.models.iter().map(|(_, m)| m.weights_hash()).collect();
+    let mut slot = sh.cpu_fast.lock().unwrap();
+    if let Some(f) = slot.as_ref() {
+        if f.hashes == hashes {
+            return f.tables.iter().all(|t| t.with_pairs()).then(|| f.clone());
+        }
+    }
+    *slot = None; // free the old tables before the new ones are made
+    let tables = fast_tables(&sh.fast_cache, job, sets).ok()?;
+    let fast = Arc::new(CpuFast::new(hashes, tables, threads));
+    *slot = Some(fast.clone());
+    fast.tables.iter().all(|t| t.with_pairs()).then_some(fast)
+}
+
+fn worker(tid: usize, threads: usize, sh: Arc<Shared>, sets: Vec<SharedDataset>, log: Log) {
     // extranonce2: the thread number, bytes of the clock, then a counter: no two threads repeat work
     let salt = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0) ^ ((tid as u64) << 56) ^ std::process::id() as u64;
     let mut counter = 0u32;
     let mut reported = false;
+    let mut checked = false;
+    let mut engine_workers = None;
+    let mut bufs = ShareBuffers::new();
+    let mut dense: Vec<i32> = Vec::new();
     while !sh.stop.load(Ordering::Relaxed) {
         let seen = sh.generation.load(Ordering::SeqCst);
         let Some(job) = sh.job.read().unwrap().clone() else {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        if job.models.iter().any(|(d, _)| *d >= engines.len()) {
-            std::thread::sleep(Duration::from_millis(200));
-            continue;
-        }
-        let parts = prepared(&job, &engines);
+        let changed = |sh: &Shared| sh.stop.load(Ordering::Relaxed) || sh.generation.load(Ordering::SeqCst) != seen;
         let mut en2 = vec![0u8; job.extranonce2_size];
         let n = en2.len();
         en2[0] = tid as u8;
@@ -606,6 +757,105 @@ fn worker(tid: usize, sh: Arc<Shared>, engines: Arc<[Arc<Engine>]>, log: Log) {
         en2[1..1 + fill].copy_from_slice(&salt.to_le_bytes()[..fill]);
         en2[n - 4..].copy_from_slice(&counter.to_le_bytes());
         counter = counter.wrapping_add(1);
+        if let Some(fast) = cpu_fast(&sh, &job, &sets, threads) {
+            // 1. the pair tables, built by all threads together
+            let mut built_any = false;
+            for (s, pr) in fast.pairs.iter().enumerate().filter(|(_, p)| p.wanted) {
+                dense.resize(fast.tables[s].weights as usize, 0);
+                loop {
+                    if pr.abandon.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let a = pr.next.fetch_add(1, Ordering::Relaxed) as usize;
+                    let live = fast.tables[s].live;
+                    if a >= live || changed(&sh) {
+                        break;
+                    }
+                    let t0 = Instant::now();
+                    fast.build_row(s, a, &mut dense);
+                    built_any = true;
+                    // row a holds live - a pairs of the live * (live + 1) / 2: what the whole table will take
+                    if a < 32 {
+                        let whole = t0.elapsed().as_secs_f64() * (live as f64 + 1.0) * live as f64 / 2.0 / (live - a) as f64 / threads.max(1) as f64;
+                        if whole > 60.0 && !pr.abandon.swap(true, Ordering::Relaxed) && !sh.cpu_pair_note.swap(true, Ordering::Relaxed) {
+                            log(&format!("NEB: this processor would need about {whole:.0} s per block for the pair tables: mining without them (slower)"));
+                        }
+                    }
+                }
+            }
+            if changed(&sh) {
+                continue;
+            }
+            if built_any && tid == 0 && !reported {
+                reported = true;
+                log(&format!("NEB: processor lookup tables ready ({} + {} live samples, {} MB)", fast.tables[0].live, fast.tables.get(1).map(|t| t.live).unwrap_or(0),
+                    fast.pairs.iter().map(|p| p.data.len() * 4).sum::<usize>() >> 20));
+            }
+            let time = job.time_now();
+            let mut header = job.header(&en2, time, 0);
+            // 2. once per thread: the lookups must give the reference's tickets
+            if !checked {
+                let (mut seen_ok, mut nonce) = (0, 0u32);
+                while seen_ok < 4 && nonce < 100_000 {
+                    header[76..80].copy_from_slice(&nonce.to_le_bytes());
+                    let key = *blake3::hash(&header).as_bytes();
+                    if let Some(t) = fast.ticket(&key) {
+                        if t != reference_ticket(&mut bufs, &job.models, &sets, &key) {
+                            if !sh.cpu_fast_off.swap(true, Ordering::SeqCst) {
+                                log("NEB: the processor lookup disagreed with the reference and was switched off; mining by full evaluation");
+                            }
+                            break;
+                        }
+                        seen_ok += 1;
+                    }
+                    nonce += 1;
+                }
+                if sh.cpu_fast_off.load(Ordering::Relaxed) {
+                    continue;
+                }
+                checked = true;
+            }
+            // 3. screen nonces; the ones the tables answer are the attempts
+            let (mut nonce, mut evaluated) = (0u32, 0u64);
+            loop {
+                header[76..80].copy_from_slice(&nonce.to_le_bytes());
+                let key = *blake3::hash(&header).as_bytes();
+                if let Some(ticket) = fast.ticket(&key) {
+                    evaluated += 1;
+                    if job.share_target.admits(&ticket) || job.block_target.admits(&ticket) {
+                        // the reference decides, as for the cards
+                        let sure = reference_ticket(&mut bufs, &job.models, &sets, &key);
+                        if sure == ticket {
+                            if let Some(out) = sh.out.lock().unwrap().as_ref() {
+                                let _ = out.send(Found { job: job.id.clone(), extranonce2: en2.clone(), time, nonce, ticket, block: job.block_target.admits(&ticket) });
+                            }
+                        } else if !sh.cpu_fast_off.swap(true, Ordering::SeqCst) {
+                            log("NEB: the processor lookup disagreed with the reference and was switched off; mining by full evaluation");
+                        }
+                    }
+                }
+                nonce = nonce.wrapping_add(1);
+                if nonce & 0x3ff == 0 {
+                    sh.attempts[tid].fetch_add(evaluated, Ordering::Relaxed);
+                    evaluated = 0;
+                    if nonce == 0 || changed(&sh) || sh.cpu_fast_off.load(Ordering::Relaxed) || job.expired() || job.time_now() > time.saturating_add(60) {
+                        break;
+                    }
+                }
+            }
+            if job.expired() && sh.generation.load(Ordering::SeqCst) == seen {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            continue;
+        }
+        // full evaluation with the NEB project's engines
+        let engines = sh.engines.get_or_init(|| engines_for(&sets, &log));
+        if job.models.iter().any(|(d, _)| *d >= engines.len()) {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        let workers = engine_workers.get_or_insert_with(|| engines.iter().map(|e| e.worker()).collect::<Vec<_>>());
+        let parts = prepared(&job, engines);
         let time = job.time_now();
         let mut header = job.header(&en2, time, 0);
         let mut nonce = 0u32;
@@ -615,7 +865,7 @@ fn worker(tid: usize, sh: Arc<Shared>, engines: Arc<[Arc<Engine>]>, log: Log) {
                 let key = *blake3::hash(&header).as_bytes();
                 let a = match parts {
                     [(w, one)] => workers[*w].attempt(one, &key, &job.share_target, &job.block_target),
-                    _ => combined_attempt(&mut workers, parts, &key, &job.share_target, &job.block_target),
+                    _ => combined_attempt(workers, parts, &key, &job.share_target, &job.block_target),
                 };
                 if a.share || a.block {
                     if let Some(out) = sh.out.lock().unwrap().as_ref() {
@@ -628,7 +878,7 @@ fn worker(tid: usize, sh: Arc<Shared>, engines: Arc<[Arc<Engine>]>, log: Log) {
                 }
             }
             sh.attempts[tid].fetch_add(BATCH as u64, Ordering::Relaxed);
-            if sh.stop.load(Ordering::Relaxed) || sh.generation.load(Ordering::SeqCst) != seen || job.expired() {
+            if changed(&sh) || job.expired() {
                 break;
             }
             // a header time that is a minute old: take the clock again (and a new extranonce with it)
@@ -638,14 +888,6 @@ fn worker(tid: usize, sh: Arc<Shared>, engines: Arc<[Arc<Engine>]>, log: Log) {
         }
         if job.expired() && sh.generation.load(Ordering::SeqCst) == seen {
             std::thread::sleep(Duration::from_millis(100));
-        }
-        if !reported {
-            reported = true;
-            for e in engines.iter() {
-                if e.stats().disabled {
-                    log("NEB: the fast engine disagreed with the reference and was switched off; mining with the reference");
-                }
-            }
         }
     }
 }

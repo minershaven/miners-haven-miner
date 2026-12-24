@@ -6,7 +6,8 @@ NEW IN 2.32
   (it did 0.55 MH/s in 2.31), level with the dedicated NEB miners on that card. Measured by the
   pool over a five-minute run. The speed follows how far the network's models are trained.
   Nothing to set: START-NEB.bat or "NEB" in the app. The card needs about 1 GB of free memory.
-  Processor threads still mine NEB the slow way (about 6 kH/s each): leave them off for NEB.
+  Processors are about 50 times faster too: 5.7 MH/s on 19 threads of a desktop processor (it
+  was about 0.11 MH/s). Add --threads N to mine NEB on N processor threads next to the card.
   AMD cards: not supported for NEB yet.
 
 NEW IN 2.31.1
@@ -17,8 +18,7 @@ NEW IN 2.31.1
 
 NEW IN 2.31
   NEB (nebhash) on NVIDIA graphics cards and on the processor, for pools that speak the NEB pool
-  protocol (neb-pool/1). (2.31 was slow on NEB: see NEW IN 2.32.) A processor does about
-  6 kH/s per thread. Needs an RTX 20 series, GTX 16 series or newer NVIDIA card (AMD cards: processor only).
+  protocol (neb-pool/1). (2.31 was slow on NEB: see NEW IN 2.32.) Needs an RTX 20 series, GTX 16 series or newer NVIDIA card (AMD cards: processor only).
   For another pool: in the app pick "Other pool" and the algorithm "nebhash"; on the command line
       mhminer.exe --coin neb -o POOL:PORT -w neb1...youraddress
   The card does the mining; add --threads N to mine on N processor threads as well. The file
