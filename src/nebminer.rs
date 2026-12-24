@@ -284,6 +284,7 @@ struct Shared {
     /// Attempts of each processor thread, then of each card.
     attempts: Vec<AtomicU64>,
     gpu_rates: Vec<Mutex<f64>>,
+    fast_cache: FastCache,
     out: Mutex<Option<Sender<Found>>>,
 }
 
@@ -328,6 +329,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
         stop: Arc::new(AtomicBool::new(false)),
         attempts: (0..threads + cards.len()).map(|_| AtomicU64::new(0)).collect(),
         gpu_rates: cards.iter().map(|_| Mutex::new(0.0)).collect(),
+        fast_cache: Mutex::new(None),
         out: Mutex::new(None),
     });
     let mut handles = Vec::new();
@@ -725,7 +727,194 @@ fn gpu_rows<'a>(job: &'a Job, sets: &[SharedDataset]) -> &'a Result<Vec<Arc<Rows
     })
 }
 
+/// The lookup tables of a job's models (see cuda::neb_fast_gpu), built once per model state and shared by the cards.
+type FastCache = Mutex<Option<(Vec<[u8; 32]>, Vec<Arc<crate::cuda::neb_fast_gpu::Tables>>)>>;
+
+fn fast_tables(cache: &FastCache, job: &Job, sets: &[SharedDataset]) -> Result<Vec<Arc<crate::cuda::neb_fast_gpu::Tables>>, String> {
+    let hashes: Vec<[u8; 32]> = job.models.iter().map(|(_, m)| m.weights_hash()).collect();
+    let mut cache = cache.lock().unwrap();
+    if let Some((h, t)) = cache.as_ref() {
+        if *h == hashes {
+            return Ok(t.clone());
+        }
+    }
+    let tables = job.models.iter().map(|(d, m)| {
+        let ds = sets.get(*d).ok_or("the job names a dataset this miner does not have")?;
+        crate::cuda::neb_fast_gpu::Tables::build(m, &**ds, num_cpus::get()).map(Arc::new)
+    }).collect::<Result<Vec<_>, String>>()?;
+    *cache = Some((hashes, tables.clone()));
+    Ok(tables)
+}
+
+/// How many of the nonces `0 .. probe` of `header` the lookup kernel should evaluate, by the processor: those with
+/// at most one live sample in every slot (two where `pairs` and the slot has a pair table).
+fn qualifying(tables: &[Arc<crate::cuda::neb_fast_gpu::Tables>], header: &[u8; 80], probe: u32, pairs: bool) -> u32 {
+    use neb_pow::shares::slot_indices;
+    let threads = num_cpus::get().clamp(1, 32) as u32;
+    std::thread::scope(|scope| {
+        let hs: Vec<_> = (0..threads).map(|t| scope.spawn(move || {
+            let mut h = *header;
+            (t..probe).step_by(threads as usize).filter(|nonce| {
+                h[76..80].copy_from_slice(&nonce.to_le_bytes());
+                let key = *blake3::hash(&h).as_bytes();
+                tables.iter().enumerate().all(|(s, t)| {
+                    let live = slot_indices(&key, s, t.n).iter().filter(|i| t.live_of[**i as usize] != 0xFFFF).count();
+                    live <= if pairs && t.with_pairs() { 2 } else { 1 }
+                })
+            }).count() as u32
+        })).collect();
+        hs.into_iter().map(|h| h.join().unwrap_or(0)).sum()
+    })
+}
+
+/// A card mines with the lookup kernels; when they cannot be used (their check fails, or the models are so
+/// untrained that hardly any attempt qualifies) it mines with the NEB project's table kernel instead.
 fn gpu_worker(slot: usize, counter_at: usize, card: Card, sh: Arc<Shared>, sets: Vec<SharedDataset>, log: Log) {
+    let name = format!("GPU{}", card.info.index);
+    match gpu_worker_fast(slot, counter_at, &card, &sh, &sets, &log) {
+        Ok(()) => {}
+        Err(why) => {
+            log(&format!("{name}: {why}; using the slower table kernel"));
+            gpu_worker_table(slot, counter_at, card, sh, sets, log)
+        }
+    }
+}
+
+/// Mining with the lookup kernels. `Err` means: use the table kernel instead.
+fn gpu_worker_fast(slot: usize, counter_at: usize, card: &Card, sh: &Arc<Shared>, sets: &[SharedDataset], log: &Log) -> Result<(), String> {
+    use crate::cuda::neb_fast_gpu::NebFastGpu;
+    const PER_THREAD: u32 = 64;
+    const MAX_THREADS: u32 = 1 << 20;
+    let name = format!("GPU{}", card.info.index);
+    let mut gpu = NebFastGpu::open(card.cuda).map_err(|e| format!("the lookup kernel could not start ({e})"))?;
+    let salt = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0) ^ std::process::id() as u64;
+    let (mut counter, mut checked, mut wrong, mut total) = (0u32, false, 0u32, 0u64);
+    let mut threads = 1u32 << 16;
+    let mut bufs = ShareBuffers::new();
+    let mut window: VecDeque<(Instant, u64)> = VecDeque::new();
+    let mut said_built: Option<Vec<[u8; 32]>> = None;
+    while !sh.stop.load(Ordering::Relaxed) {
+        let seen = sh.generation.load(Ordering::SeqCst);
+        let Some(job) = sh.job.read().unwrap().clone() else {
+            *sh.gpu_rates[slot].lock().unwrap() = 0.0;
+            window.clear();
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if job.models.len() > 2 {
+            return Err("the lookup kernel mines jobs of one or two models".into());
+        }
+        let t0 = Instant::now();
+        let tables = match fast_tables(&sh.fast_cache, &job, sets) {
+            Ok(t) => t,
+            Err(e) => { log(&format!("{name}: {e}")); std::thread::sleep(Duration::from_secs(2)); continue; }
+        };
+        if tables.iter().any(|t| !t.with_pairs()) {
+            return Err("the models are too untrained for the lookup kernel".into());
+        }
+        if let Err(e) = gpu.set_models(&tables) {
+            return Err(format!("the lookup tables could not be loaded ({e})"));
+        }
+        let mut en2 = vec![0u8; job.extranonce2_size];
+        let n = en2.len();
+        en2[0] = 0x80 | slot as u8; // the processor threads count from 0
+        let fill = (n - 4).saturating_sub(1).min(8);
+        en2[1..1 + fill].copy_from_slice(&salt.to_le_bytes()[..fill]);
+        en2[n - 4..].copy_from_slice(&counter.to_le_bytes());
+        counter = counter.wrapping_add(1);
+        let time = job.time_now();
+        let header = job.header(&en2, time, 0);
+        if !checked {
+            // the card must evaluate exactly the attempts the processor says qualify
+            let probe = 1u32 << 18;
+            let pairs = gpu.pair_rows_left() == 0;
+            let want = qualifying(&tables, &header, probe, pairs);
+            let (_, got, _) = gpu.scan(&header, 0, probe / PER_THREAD, PER_THREAD, &[0u8; 32]).map_err(|e| format!("the lookup kernel failed ({e})"))?;
+            if got != want {
+                return Err(format!("the lookup kernel failed its check (it evaluated {got} of {probe} attempts, the processor says {want})"));
+            }
+            log(&format!("{name}: NEB lookup kernel ready, checked against the processor ({} + {} live samples; tables prepared in {:.1} s)",
+                tables[0].live, tables.get(1).map(|t| t.live).unwrap_or(0), t0.elapsed().as_secs_f64()));
+            checked = true;
+        }
+        let mut start = 0u64;
+        loop {
+            if gpu.pair_rows_left() > 0 {
+                match gpu.build_pairs(1) {
+                    Ok(0) => {
+                        let hashes: Vec<[u8; 32]> = tables.iter().map(|t| t.weights_hash).collect();
+                        if said_built.as_ref() != Some(&hashes) && said_built.is_none() {
+                            log(&format!("{name}: pair tables built ({} MB)", tables.iter().map(|t| t.pairs() * 32).sum::<usize>() >> 20));
+                        }
+                        said_built = Some(hashes);
+                    }
+                    Ok(_) => {}
+                    Err(e) => return Err(format!("the pair tables could not be built ({e})")),
+                }
+            }
+            let left = (1u64 << 32) - start;
+            let th = (threads as u64).min(left / PER_THREAD as u64) as u32 & !255;
+            if th == 0 {
+                break; // this extranonce is used up: take the next
+            }
+            let t = Instant::now();
+            let (hits, evaluated, screened) = match gpu.scan(&header, start as u32, th, PER_THREAD, &job.share_target.0) {
+                Ok(r) => r,
+                Err(e) => { log(&format!("{name}: {e}")); std::thread::sleep(Duration::from_secs(5)); break; }
+            };
+            let took = t.elapsed().as_secs_f64();
+            // many hits in one scan: the pool's target is still far too easy for this card (see the table kernel)
+            let flood = hits.len() > MAX_HITS_PER_SCAN;
+            for nonce in hits.into_iter().take(MAX_HITS_PER_SCAN) {
+                let mut hd = header;
+                hd[76..80].copy_from_slice(&nonce.to_le_bytes());
+                let ticket = reference_ticket(&mut bufs, &job.models, sets, blake3::hash(&hd).as_bytes());
+                if job.share_target.admits(&ticket) || job.block_target.admits(&ticket) {
+                    if let Some(out) = sh.out.lock().unwrap().as_ref() {
+                        let _ = out.send(Found { job: job.id.clone(), extranonce2: en2.clone(), time, nonce, ticket, block: job.block_target.admits(&ticket) });
+                    }
+                } else {
+                    wrong += 1;
+                    log(&format!("{name}: a hit of the card is not one by the reference ({wrong})"));
+                    if wrong >= 3 {
+                        return Err("the lookup kernel gave wrong hits".into());
+                    }
+                }
+            }
+            sh.attempts[counter_at].fetch_add(evaluated as u64, Ordering::Relaxed);
+            total += evaluated as u64;
+            let now = Instant::now();
+            window.push_back((now, total));
+            while window.len() > 2 && now.duration_since(window[0].0) > Duration::from_secs(10) {
+                window.pop_front();
+            }
+            if let (Some(first), true) = (window.front(), window.len() > 1) {
+                let dt = now.duration_since(first.0).as_secs_f64();
+                if dt > 0.0 {
+                    *sh.gpu_rates[slot].lock().unwrap() = (total - first.1) as f64 / dt;
+                }
+            }
+            if flood {
+                threads = (threads / 4).max(1 << 12);
+            } else if took < 0.1 && threads < MAX_THREADS {
+                threads = (threads * 2).min(MAX_THREADS);
+            } else if took > 0.4 && threads > 1 << 12 {
+                threads /= 2;
+            }
+            start += screened;
+            if sh.stop.load(Ordering::Relaxed) || sh.generation.load(Ordering::SeqCst) != seen || job.expired() || job.time_now() > time.saturating_add(60) {
+                break;
+            }
+        }
+        if job.expired() && sh.generation.load(Ordering::SeqCst) == seen {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(())
+}
+
+/// Mining with the NEB project's table kernel (every attempt is evaluated in full).
+fn gpu_worker_table(slot: usize, counter_at: usize, card: Card, sh: Arc<Shared>, sets: Vec<SharedDataset>, log: Log) {
     let name = format!("GPU{}", card.info.index);
     let mut capacity = 1u32 << 18;
     let mut gpu = match NebGpu::open(card.cuda, 1 << 20) {
