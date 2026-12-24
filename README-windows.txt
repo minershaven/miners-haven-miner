@@ -9,8 +9,10 @@ NEW IN 2.31.1
 
 NEW IN 2.31
   NEB (nebhash) on NVIDIA graphics cards and on the processor, for pools that speak the NEB pool
-  protocol (neb-pool/1). An RTX 5060 Ti does about 515 kH/s at 97 W; a processor about 6 kH/s per
-  thread. Needs an RTX 20 series, GTX 16 series or newer NVIDIA card (AMD cards: processor only).
+  protocol (neb-pool/1). NEB SUPPORT IS EARLY AND SLOW FOR NOW: an RTX 5060 Ti does about
+  0.5 MH/s, hundreds of times slower than dedicated NEB miners (suprminer, SRBMiner-Multi,
+  warp0-neb). Use it to try a pool, not to earn, until a faster kernel ships. A processor does
+  about 6 kH/s per thread. Needs an RTX 20 series, GTX 16 series or newer NVIDIA card (AMD cards: processor only).
   For another pool: in the app pick "Other pool" and the algorithm "nebhash"; on the command line
       mhminer.exe --coin neb -o POOL:PORT -w neb1...youraddress
   The card does the mining; add --threads N to mine on N processor threads as well. The file
