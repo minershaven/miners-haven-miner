@@ -4,6 +4,7 @@
 
 pub mod bc3_gpu;
 pub mod excc_gpu;
+pub mod neb_gpu;
 pub mod pearl_gpu;
 pub mod bench;
 pub mod probe;
@@ -264,6 +265,14 @@ impl Context {
         let mut ptrs: Vec<*mut c_void> = args.iter_mut().map(|a| a.as_ptr()).collect();
         check("starting a GPU kernel", unsafe {
             (api().unwrap().launch)(f.0, grid, 1, 1, block, 1, 1, 0, std::ptr::null_mut(), ptrs.as_mut_ptr(), std::ptr::null_mut())
+        })
+    }
+
+    /// As `launch_async`, for a kernel that takes `shared` bytes of dynamic shared memory per block.
+    pub fn launch_async_shared(&self, f: Function, grid: u32, block: u32, shared: u32, args: &mut [Arg]) -> Result<(), String> {
+        let mut ptrs: Vec<*mut c_void> = args.iter_mut().map(|a| a.as_ptr()).collect();
+        check("starting a GPU kernel", unsafe {
+            (api().unwrap().launch)(f.0, grid, 1, 1, block, 1, 1, shared, std::ptr::null_mut(), ptrs.as_mut_ptr(), std::ptr::null_mut())
         })
     }
 

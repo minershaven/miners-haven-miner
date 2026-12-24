@@ -13,7 +13,8 @@ use crate::engine::{spawn_meter, Backend, Config, Log, Stats};
 use crate::stratum::{open, parse_pool, Event, AGENT};
 use neb_block::{Header, Target};
 use neb_engines::{combined_attempt, Engine, EngineKind, Prepared};
-use neb_pow::shares::{load_datasets, Arch, Model, SharedDataset, MAX_SLOTS};
+use crate::cuda::neb_gpu::{NebGpu, Rows};
+use neb_pow::shares::{combined_ticket, load_datasets, Arch, Model, ShareBuffers, SharedDataset, MAX_SLOTS};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
@@ -106,6 +107,8 @@ pub struct Job {
     /// (dataset index, model) of each slot of the ticket.
     models: Vec<(usize, Arc<Model>)>,
     prepared: OnceLock<Vec<(usize, Arc<Prepared>)>>,
+    /// The tables of the models for the graphics cards, built once per job by the first card to ask.
+    gpu_rows: OnceLock<Result<Vec<Arc<Rows>>, String>>,
 }
 
 fn hex32(v: &Value) -> Option<[u8; 32]> {
@@ -187,6 +190,7 @@ impl Job {
             share_target,
             models: parts,
             prepared: OnceLock::new(),
+            gpu_rows: OnceLock::new(),
         })
     }
 }
@@ -272,7 +276,9 @@ struct Shared {
     job: RwLock<Option<Arc<Job>>>,
     generation: AtomicU64,
     stop: Arc<AtomicBool>,
+    /// Attempts of each processor thread, then of each card.
     attempts: Vec<AtomicU64>,
+    gpu_rates: Vec<Mutex<f64>>,
     out: Mutex<Option<Sender<Found>>>,
 }
 
@@ -309,12 +315,14 @@ fn engines_for(sets: &[SharedDataset], log: &Log) -> Arc<[Arc<Engine>]> {
 }
 
 pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log: Log) -> Box<dyn Backend> {
-    let threads = cfg.threads.max(1);
+    let cards = cards(&cfg.gpus);
+    let threads = if cards.is_empty() { cfg.threads.max(1) } else { cfg.threads };
     let shared = Arc::new(Shared {
         job: RwLock::new(None),
         generation: AtomicU64::new(0),
         stop: Arc::new(AtomicBool::new(false)),
-        attempts: (0..threads).map(|_| AtomicU64::new(0)).collect(),
+        attempts: (0..threads + cards.len()).map(|_| AtomicU64::new(0)).collect(),
+        gpu_rates: cards.iter().map(|_| Mutex::new(0.0)).collect(),
         out: Mutex::new(None),
     });
     let mut handles = Vec::new();
@@ -327,8 +335,14 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
         }
     };
     log(&format!("NEB: dataset file loaded ({} datasets, hash {}...)", data.sets.len(), &hex::encode(data.hash)[..12]));
-    let engines = engines_for(&data.sets, &log);
-    log(&format!("CPU: {threads} threads"));
+    for c in &cards {
+        log(&format!("GPU{} {}", c.index, c.name));
+    }
+    // the processor's own table engine takes memory and a few seconds per block: only when it mines
+    let engines: Arc<[Arc<Engine>]> = if threads > 0 { engines_for(&data.sets, &log) } else { Vec::new().into() };
+    if threads > 0 {
+        log(&format!("CPU: {threads} threads"));
+    }
     let (tx, rx) = mpsc::channel::<Msg>();
     {
         let (sh, sets, hash, r) = (shared.clone(), data.sets.clone(), data.hash, route.clone());
@@ -337,6 +351,20 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
     for t in 0..threads {
         let (sh, en, lg) = (shared.clone(), engines.clone(), log.clone());
         handles.push(std::thread::spawn(move || worker(t, sh, en, lg)));
+    }
+    for (slot, card) in cards.iter().cloned().enumerate() {
+        let (sh, sets, lg) = (shared.clone(), data.sets.clone(), log.clone());
+        handles.push(std::thread::spawn(move || gpu_worker(slot, threads + slot, card, sh, sets, lg)));
+    }
+    if !cards.is_empty() {
+        let (sh, st, cs) = (shared.clone(), stats.clone(), cards.clone());
+        handles.push(std::thread::spawn(move || {
+            while !sh.stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(2));
+                let lines = cs.iter().enumerate().map(|(i, c)| format!("GPU{} {}   {:>11}", c.index, c.name, crate::engine::hr(*sh.gpu_rates[i].lock().unwrap()))).collect();
+                *st.devices.lock().unwrap() = lines;
+            }
+        }));
     }
     {
         let sh = shared.clone();
@@ -595,6 +623,179 @@ fn worker(tid: usize, sh: Arc<Shared>, engines: Arc<[Arc<Engine>]>, log: Log) {
     }
 }
 
+/// The NVIDIA cards NEB can use (`wanted` empty: all of them), by the driver's numbering.
+pub fn cards(wanted: &[usize]) -> Vec<crate::cuda::Device> {
+    crate::cuda::devices().into_iter().filter(|d| d.capability >= (7, 5) && (wanted.is_empty() || wanted.contains(&d.index))).collect()
+}
+
+/// The ticket of an attempt by the C reference: what the network itself computes.
+fn reference_ticket(bufs: &mut ShareBuffers, models: &[(usize, Arc<Model>)], sets: &[SharedDataset], key: &[u8; 32]) -> [u8; 32] {
+    if let [(d, m)] = models {
+        return bufs.ticket(m, &*sets[*d], key);
+    }
+    let digests: Vec<[u8; 32]> = models.iter().enumerate().map(|(s, (d, m))| bufs.slot_digest(m, &*sets[*d], key, s)).collect();
+    combined_ticket(&digests, key)
+}
+
+/// The nonces `0 .. count` of `header` whose reference ticket is at or under `bound`, on all threads.
+fn reference_hits(models: &[(usize, Arc<Model>)], sets: &[SharedDataset], header: &[u8; 80], count: u32, bound: &Target) -> Vec<u32> {
+    let threads = num_cpus::get().clamp(1, 16) as u32;
+    let mut hits: Vec<u32> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads).map(|t| scope.spawn(move || {
+            let mut bufs = ShareBuffers::new();
+            let mut header = *header;
+            let mut mine = Vec::new();
+            for nonce in (t..count).step_by(threads as usize) {
+                header[76..80].copy_from_slice(&nonce.to_le_bytes());
+                if bound.admits(&reference_ticket(&mut bufs, models, sets, blake3::hash(&header).as_bytes())) {
+                    mine.push(nonce);
+                }
+            }
+            mine
+        })).collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    hits.sort_unstable();
+    hits
+}
+
+/// Checks a card against the reference on the models loaded in it: over `count` nonces and two easy
+/// bounds (one ticket in 8, one in 64) the card must report exactly the reference's hits.
+fn gpu_check(gpu: &NebGpu, models: &[(usize, Arc<Model>)], sets: &[SharedDataset], header: &[u8; 80], count: u32) -> Result<usize, String> {
+    let mut total = 0;
+    for top in [0x1fu8, 0x03] {
+        let mut b = [0xffu8; 32];
+        b[31] = top;
+        let mut got = gpu.scan(header, 0, count, &b)?;
+        got.sort_unstable();
+        let want = reference_hits(models, sets, header, count, &Target(b));
+        if got != want {
+            return Err(format!("the card found {} hits where the reference finds {} (bound 1 in {})", got.len(), want.len(), 256 / (top as u32 + 1)));
+        }
+        total += want.len();
+    }
+    Ok(total)
+}
+
+/// The tables of a job's models for the cards (the first card to ask builds them, on all threads).
+fn gpu_rows<'a>(job: &'a Job, sets: &[SharedDataset]) -> &'a Result<Vec<Arc<Rows>>, String> {
+    job.gpu_rows.get_or_init(|| {
+        job.models.iter().map(|(d, m)| {
+            let ds = sets.get(*d).ok_or("the job names a dataset this miner does not have")?;
+            Rows::build(m, &**ds, num_cpus::get()).map(Arc::new)
+        }).collect()
+    })
+}
+
+fn gpu_worker(slot: usize, counter_at: usize, card: crate::cuda::Device, sh: Arc<Shared>, sets: Vec<SharedDataset>, log: Log) {
+    let name = format!("GPU{}", card.index);
+    let mut capacity = 1u32 << 18;
+    let mut gpu = match NebGpu::open(card.index, 1 << 20) {
+        Ok(g) => g,
+        Err(e) => { log(&format!("{name}: could not start: {e}")); return; }
+    };
+    let salt = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0) ^ std::process::id() as u64;
+    let mut counter = 0u32;
+    let mut checked = false;
+    let mut wrong = 0u32;
+    let mut bufs = ShareBuffers::new();
+    let mut window: VecDeque<(Instant, u64)> = VecDeque::new();
+    let mut total = 0u64;
+    while !sh.stop.load(Ordering::Relaxed) {
+        let seen = sh.generation.load(Ordering::SeqCst);
+        let Some(job) = sh.job.read().unwrap().clone() else {
+            *sh.gpu_rates[slot].lock().unwrap() = 0.0;
+            window.clear();
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let t0 = Instant::now();
+        let rows = match gpu_rows(&job, &sets) {
+            Ok(r) => r,
+            Err(e) => { log(&format!("{name}: {e}")); std::thread::sleep(Duration::from_secs(2)); continue; }
+        };
+        if let Err(e) = gpu.set_models(rows) {
+            log(&format!("{name}: {e}"));
+            std::thread::sleep(Duration::from_secs(5));
+            continue;
+        }
+        let mut en2 = vec![0u8; job.extranonce2_size];
+        let n = en2.len();
+        en2[0] = 0x80 | slot as u8; // the processor threads count from 0
+        let fill = (n - 4).saturating_sub(1).min(8);
+        en2[1..1 + fill].copy_from_slice(&salt.to_le_bytes()[..fill]);
+        en2[n - 4..].copy_from_slice(&counter.to_le_bytes());
+        counter = counter.wrapping_add(1);
+        let time = job.time_now();
+        let header = job.header(&en2, time, 0);
+        if !checked {
+            match gpu_check(&gpu, &job.models, &sets, &header, 256) {
+                Ok(hits) => log(&format!("{name}: NEB table kernel ready, checked against the reference ({hits} hits over 512 attempts; tables {} MB, built in {:.1} s)",
+                    rows.iter().map(|r| r.bytes.len()).sum::<usize>() >> 20, t0.elapsed().as_secs_f64())),
+                Err(e) => { log(&format!("{name}: check failed, not mining on this card: {e}")); return; }
+            }
+            checked = true;
+        }
+        let mut start = 0u32;
+        loop {
+            let count = capacity.min(u32::MAX - start);
+            let t = Instant::now();
+            let hits = match gpu.scan(&header, start, count, &job.share_target.0) {
+                Ok(h) => h,
+                Err(e) => { log(&format!("{name}: {e}")); std::thread::sleep(Duration::from_secs(5)); break; }
+            };
+            let took = t.elapsed().as_secs_f64();
+            for nonce in hits {
+                let mut hd = header;
+                hd[76..80].copy_from_slice(&nonce.to_le_bytes());
+                let ticket = reference_ticket(&mut bufs, &job.models, &sets, blake3::hash(&hd).as_bytes());
+                if job.share_target.admits(&ticket) || job.block_target.admits(&ticket) {
+                    if let Some(out) = sh.out.lock().unwrap().as_ref() {
+                        let _ = out.send(Found { job: job.id.clone(), extranonce2: en2.clone(), time, nonce });
+                    }
+                } else {
+                    wrong += 1;
+                    log(&format!("{name}: a hit of the card is not one by the reference ({wrong})"));
+                    if wrong >= 3 {
+                        log(&format!("{name}: stopping this card: its results are not reliable"));
+                        *sh.gpu_rates[slot].lock().unwrap() = 0.0;
+                        return;
+                    }
+                }
+            }
+            sh.attempts[counter_at].fetch_add(count as u64, Ordering::Relaxed);
+            total += count as u64;
+            let now = Instant::now();
+            window.push_back((now, total));
+            while window.len() > 2 && now.duration_since(window[0].0) > Duration::from_secs(10) {
+                window.pop_front();
+            }
+            if let (Some(first), true) = (window.front(), window.len() > 1) {
+                let dt = now.duration_since(first.0).as_secs_f64();
+                if dt > 0.0 {
+                    *sh.gpu_rates[slot].lock().unwrap() = (total - first.1) as f64 / dt;
+                }
+            }
+            // scans of about a fifth of a second: short enough to follow a new job quickly
+            if took < 0.1 && capacity < gpu.capacity {
+                capacity = (capacity * 2).min(gpu.capacity);
+            } else if took > 0.4 && capacity > 1 << 12 {
+                capacity /= 2;
+            }
+            start = match start.checked_add(count) {
+                Some(s) if s < u32::MAX => s,
+                _ => break,
+            };
+            if sh.stop.load(Ordering::Relaxed) || sh.generation.load(Ordering::SeqCst) != seen || job.expired() || job.time_now() > time.saturating_add(60) {
+                break;
+            }
+        }
+        if job.expired() && sh.generation.load(Ordering::SeqCst) == seen {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 /// Attempts per second on `threads` threads over `secs` seconds, on models made from a fixed seed.
 pub fn bench(threads: usize, secs: u64, log: Log) -> Result<f64, String> {
     let data = load(&find_dataset().ok_or_else(|| format!("{DATASET_FILE} was not found next to the program (or give its place with --neb-dataset)"))?)?;
@@ -633,6 +834,54 @@ pub fn bench(threads: usize, secs: u64, log: Log) -> Result<f64, String> {
         let _ = h.join();
     }
     Ok(total.load(Ordering::Relaxed) as f64 / el)
+}
+
+/// Checks each card against the reference and measures it for `secs` seconds on models made from a fixed
+/// seed. Returns the attempts per second of all cards together.
+pub fn bench_gpu(wanted: &[usize], secs: u64, log: Log) -> Result<f64, String> {
+    let data = load(&find_dataset().ok_or_else(|| format!("{DATASET_FILE} was not found next to the program (or give its place with --neb-dataset)"))?)?;
+    let models: Vec<(usize, Arc<Model>)> = data.sets.iter().enumerate().map(|(i, d)| (i, Arc::new(Model::from_seed_arch(d.arch(), &[7u8; 32])))).collect();
+    let t0 = Instant::now();
+    let rows: Vec<Arc<Rows>> = models.iter().map(|(d, m)| Rows::build(m, &*data.sets[*d], num_cpus::get()).map(Arc::new)).collect::<Result<_, _>>()?;
+    log(&format!("tables of {} models built in {:.1} s ({} MB)", rows.len(), t0.elapsed().as_secs_f64(), rows.iter().map(|r| r.bytes.len()).sum::<usize>() >> 20));
+    let mut header = [0u8; 80];
+    header[4] = 0x5a;
+    let mut sum = 0.0;
+    for card in cards(wanted) {
+        let name = format!("GPU{} {}", card.index, card.name);
+        let mut gpu = match NebGpu::open(card.index, 1 << 20) {
+            Ok(g) => g,
+            Err(e) => { log(&format!("{name}: could not start: {e}")); continue; }
+        };
+        let t0 = Instant::now();
+        if let Err(e) = gpu.set_models(&rows) {
+            log(&format!("{name}: {e}"));
+            continue;
+        }
+        let loaded = t0.elapsed().as_secs_f64();
+        match gpu_check(&gpu, &models, &data.sets, &header, 256) {
+            Ok(hits) => log(&format!("{name}: check OK, the same {hits} hits as the reference over 512 attempts (tables loaded in {loaded:.2} s)")),
+            Err(e) => { log(&format!("{name}: check FAILED: {e}")); continue; }
+        }
+        let none = [0u8; 32];
+        let mut rate = 0.0f64;
+        for count in [1u32 << 16, 1 << 18, 1 << 20] {
+            let (t0, mut done, mut start) = (Instant::now(), 0u64, 0u32);
+            while t0.elapsed() < Duration::from_secs((secs / 3).max(1)) {
+                if let Err(e) = gpu.scan(&header, start, count, &none) {
+                    log(&format!("{name}: {e}"));
+                    break;
+                }
+                start = start.wrapping_add(count) & 0x7fff_ffff;
+                done += count as u64;
+            }
+            let r = done as f64 / t0.elapsed().as_secs_f64();
+            log(&format!("{name}: {} with scans of {count} attempts", crate::engine::hr(r)));
+            rate = rate.max(r);
+        }
+        sum += rate;
+    }
+    Ok(sum)
 }
 
 #[cfg(test)]

@@ -156,6 +156,8 @@ fn main() {
     let cores = num_cpus::get();
     // Quantus on a PC with a GPU: the GPU does the work unless --threads asks for CPU threads too
     let qtc_gpu = engine::coin(&args.coin).map(|c| matches!(c.algo, engine::Algo::QPow | engine::Algo::Bc3Hash | engine::Algo::MercaHash)).unwrap_or(false) && !gpu::list_gpus().is_empty();
+    // NEB with an NVIDIA card: the card does the work unless --threads asks for processor threads too
+    let qtc_gpu = qtc_gpu || (engine::coin(&args.coin).map(|c| c.algo == engine::Algo::NebHash).unwrap_or(false) && !mhminer::nebminer::cards(&args.gpus).is_empty());
     let threads = match args.threads {
         Some(t) => if qtc_gpu { t } else { t.max(1) },
         None if qtc_gpu && args.bench.is_none() => 0,
@@ -185,10 +187,20 @@ fn main() {
                 let rate = if args.threads == Some(0) { 0.0 } else { mhminer::mcaminer::bench(threads.max(1), secs, log) };
                 println!(" benchmark MercaHash V2: CPU {} with {} threads, GPU {}", hr(rate), threads.max(1), hr(g));
             }
-            engine::Algo::NebHash => match mhminer::nebminer::bench(threads, secs, log) {
-                Ok(rate) => println!(" benchmark nebhash (NEB): {rate:.0} attempts/s with {threads} threads"),
-                Err(e) => println!(" benchmark nebhash (NEB): {e}"),
-            },
+            engine::Algo::NebHash => {
+                if !mhminer::nebminer::cards(&args.gpus).is_empty() {
+                    match mhminer::nebminer::bench_gpu(&args.gpus, secs, log.clone()) {
+                        Ok(rate) => println!(" benchmark nebhash (NEB): GPU {}", hr(rate)),
+                        Err(e) => println!(" benchmark nebhash (NEB), GPU: {e}"),
+                    }
+                }
+                if threads > 0 {
+                    match mhminer::nebminer::bench(threads, secs, log) {
+                        Ok(rate) => println!(" benchmark nebhash (NEB): CPU {} with {threads} threads", hr(rate)),
+                        Err(e) => println!(" benchmark nebhash (NEB), CPU: {e}"),
+                    }
+                }
+            }
             engine::Algo::Yespower => {
                 let rate = mhminer::yespowerminer::bench(threads, secs, log);
                 println!(" benchmark Yespower (Havenite): {} with {threads} threads", hr(rate));
