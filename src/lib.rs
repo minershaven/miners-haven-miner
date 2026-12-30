@@ -26,6 +26,8 @@ pub mod qtcminer;
 pub mod rn;
 pub mod rx;
 pub mod rxminer;
+pub mod rxs;
+pub mod scashminer;
 pub mod sph;
 pub mod stratum;
 pub mod switcher;

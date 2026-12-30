@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), epic-both (Epic Cash, processor and graphics cards taking turns block by block), nemb (Nember, EmberPow), q512 (Q512, processor), qbtc (Qubitcoin, graphics cards), neb (NEB, NVIDIA graphics cards and processor; keep neb-datasets.bin next to the program), firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), epic-both (Epic Cash, processor and graphics cards taking turns block by block), nemb (Nember, EmberPow), q512 (Q512, processor), qbtc (Qubitcoin, graphics cards), neb (NEB, NVIDIA graphics cards and processor; keep neb-datasets.bin next to the program), firo, zano, prl, erg, xbtc, north, scash, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
@@ -82,7 +82,7 @@ struct Args {
     #[arg(long)]
     bench: Option<u64>,
 
-    /// Check that this machine computes RandomX, RandomNorth, BC3Hash, Yespower and Epic Cash hashes correctly, then exit
+    /// Check that this machine computes RandomX, RandomNorth, Scash, BC3Hash, Yespower and Epic Cash hashes correctly, then exit
     #[arg(long)]
     selftest: bool,
 
@@ -148,6 +148,7 @@ fn main() {
     if args.selftest {
         let mut res = rxminer::selftest();
         res.extend(mhminer::northminer::selftest());
+        res.extend(mhminer::scashminer::selftest());
         res.extend(mhminer::bc3::selftest());
         res.extend(mhminer::yespowerminer::selftest());
         res.extend(mhminer::epicminer::selftest());
@@ -155,7 +156,7 @@ fn main() {
             println!(" selftest {:<28} {}", format!("\"{input}\""), if *pass { "OK" } else { "FAILED" });
         }
         let ok = res.iter().all(|r| r.1);
-        println!("{}", if ok { " RandomX, RandomNorth, BC3Hash, Yespower and Epic Cash (RandomX, ProgPoW) are computing correct hashes on this machine." } else { " self-test FAILED." });
+        println!("{}", if ok { " RandomX, RandomNorth, Scash, BC3Hash, Yespower and Epic Cash (RandomX, ProgPoW) are computing correct hashes on this machine." } else { " self-test FAILED." });
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -252,6 +253,11 @@ fn main() {
                 let rate = mhminer::verusminer::bench(threads, secs, log);
                 println!(" benchmark VerusHash: {} with {threads} threads (AES-NI path: {})", hr(rate), if mhminer::verus::optimized() { "yes" } else { "no" });
             }
+            engine::Algo::RandomXScash => {
+                println!(" {}", hp.describe());
+                let rate = mhminer::scashminer::bench(threads, args.light, secs, log);
+                println!(" benchmark RandomX (Scash): {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
+            }
             engine::Algo::RandomNorth => {
                 println!(" {}", hp.describe());
                 let rate = mhminer::northminer::bench(threads, args.light, secs, log);
@@ -326,7 +332,7 @@ fn main() {
 
     println!(" coin      {} - {}  ({})", coin.symbol, coin.algo.name(), if args.solo { "SOLO" } else { "PPLNS" });
     println!(" pool      {}", pools.join(", "));
-    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::EpicRandomX | engine::Algo::EpicBoth | engine::Algo::RxQ512) {
+    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth | engine::Algo::RandomXScash | engine::Algo::EpicRandomX | engine::Algo::EpicBoth | engine::Algo::RxQ512) {
         println!(" threads   {threads} of {cores} cores, {} mode", if args.light { "light (256 MB)" } else { "fast (2 GB)" });
         println!(" cpu       JIT {}  AES {}", yes(cpu & rx::FLAG_JIT != 0), yes(cpu & rx::FLAG_HARD_AES != 0));
         println!(" memory    {}", hp.describe());

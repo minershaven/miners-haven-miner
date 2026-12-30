@@ -110,7 +110,7 @@ NEW IN 2.14
   hash Verus with 2.2, which the network no longer accepts: update before mining VRSC.
 
 COINS
-  On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   VRSC (Verus, VerusHash 2.3)
+  On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   SCASH (Scash, RandomX)   VRSC (Verus, VerusHash 2.3)
   Epic Cash (EPIC):           processor: epic (Epic's RandomX)   graphics card: epic-progpow (ProgPoW)
                               both, taking turns block by block: epic-both
                               Wallet: your Epicbox address (es..., optionally @domain). EU server only.
@@ -159,7 +159,7 @@ DEV FEE
   GPU coins show each card's speed, temperature, fan and power. The processor temperature is shown
   for every coin (on Windows it comes from the motherboard's thermal sensor; some boards don't report one).
 
-  Huge pages (RandomX and RandomNorth, about 10-20% faster): right-click MinersHavenMiner.exe >
+  Huge pages (RandomX, RandomNorth and Scash, about 10-20% faster): right-click MinersHavenMiner.exe >
   Run as administrator (or press "Restart as administrator" in the app). The first time,
   sign out of Windows and back in (or restart) once afterwards.
 
@@ -178,7 +178,7 @@ COMMAND LINE (mhminer.exe)
   Options:
     --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
                   --exchange ticker:address
-    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, epic-both, btcz, veil, nemb, q512, qbtc, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
+    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, epic-both, btcz, veil, nemb, q512, qbtc, firo, evr, zano, prl, erg, xbtc, north, scash, vrsc, bc3, excc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals

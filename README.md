@@ -27,6 +27,7 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | Zano (ZANO) | ProgPowZ | GPU |
 | QRL | RandomX | CPU |
 | TrueNorth (NORTH) | RandomNorth (RandomX v2) | CPU |
+| Scash (SCASH) | RandomX (Scash) | CPU |
 | Ergo (ERG) | Autolykos2 | GPU with 8 GB or more |
 | Bitcoin Knots Cash (XBTC) | BLAKE2b | GPU (low-difficulty GPU port; BLAKE2b ASICs use the pool directly) |
 | Ethereum Classic (ETC) | Etchash | GPU with 6 GB or more |
@@ -54,7 +55,7 @@ GPU coins need the normal NVIDIA or AMD graphics driver (it includes OpenCL).
 - Picks the right Miners Haven pool and port for you; SOLO or PPLNS.
 - Region: auto (fastest), US (St. Louis) or EU (Germany), with the other server as backup.
 - Per-GPU speed, temperature, fan and power, plus the processor temperature.
-- Huge pages for RandomX and RandomNorth (about 10-20% faster).
+- Huge pages for RandomX, RandomNorth and Scash (about 10-20% faster).
 - Mines on other pools too: choose the algorithm and fill in pool, wallet and password.
 
 ## Command line
@@ -71,7 +72,7 @@ mhminer --coin xbtc --wallet YOUR_XBTC_ADDRESS --worker rig1
 
 | Option | Meaning |
 | --- | --- |
-| `--coin X` | qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, epic-both, btcz, veil, nemb, q512, qbtc, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
+| `--coin X` | qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, epic-both, btcz, veil, nemb, q512, qbtc, firo, zano, prl, erg, xbtc, north, scash (dgb-skein, dgb-qubit with `--pool` only) |
 | `--solo` | mine SOLO instead of PPLNS |
 | `--region X` | auto, us or eu (default auto) |
 | `--large` | high-difficulty port for big rigs and rentals |

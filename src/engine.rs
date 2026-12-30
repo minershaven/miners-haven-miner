@@ -33,6 +33,8 @@ pub enum Algo {
     Blake2b,
     /// TrueNorth (NORTH): RandomX v2 with TrueNorth's salt over Bitcoin-style stratum, CPU
     RandomNorth,
+    /// Scash (SCASH): RandomX with Scash's salt and commitment over Bitcoin-style stratum, CPU
+    RandomXScash,
     /// Verus (VRSC): VerusHash 2.2 over Equihash-style stratum, CPU
     VerusHash,
     /// BitcoinIII (BC3): BC3Hash over Bitcoin-style stratum, graphics card and CPU
@@ -82,6 +84,7 @@ impl Algo {
             Algo::Autolykos => "Autolykos2",
             Algo::Blake2b => "BLAKE2b",
             Algo::RandomNorth => "RandomNorth",
+            Algo::RandomXScash => "RandomX (Scash)",
             Algo::VerusHash => "VerusHash",
             Algo::Bc3Hash => "BC3Hash",
             Algo::Equihash1445 => "Equihash 144,5",
@@ -139,6 +142,7 @@ pub const COINS: &[Coin] = &[
     Coin { id: "erg", symbol: "ERG", name: "Ergo", algo: Algo::Autolykos, port: 3141, us: true, mh: true },
     Coin { id: "xbtc", symbol: "XBTC", name: "Bitcoin Knots Cash", algo: Algo::Blake2b, port: 3441, us: true, mh: true },
     Coin { id: "north", symbol: "NORTH", name: "TrueNorth", algo: Algo::RandomNorth, port: 3321, us: true, mh: true },
+    Coin { id: "scash", symbol: "SCASH", name: "Scash", algo: Algo::RandomXScash, port: 4011, us: true, mh: true },
     Coin { id: "vrsc", symbol: "VRSC", name: "Verus", algo: Algo::VerusHash, port: 3531, us: true, mh: true },
     Coin { id: "bc3", symbol: "BC3", name: "BitcoinIII", algo: Algo::Bc3Hash, port: 3611, us: true, mh: true },
     Coin { id: "excc", symbol: "EXCC", name: "ExchangeCoin", algo: Algo::Equihash1445, port: 3631, us: true, mh: true },
@@ -463,6 +467,7 @@ impl Engine {
             Algo::Blake2b => crate::blake2bminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::QHash => crate::qhashminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::RandomNorth => crate::northminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::RandomXScash => crate::scashminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::VerusHash => crate::verusminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Bc3Hash => crate::bc3miner::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::MercaHash => crate::mcaminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
@@ -568,7 +573,7 @@ mod port_tests {
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
             ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711),
-            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891), ("q512", 3911), ("qbtc", 3951), ("neb", 3971)];
+            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891), ("q512", 3911), ("qbtc", 3951), ("neb", 3971), ("scash", 4011)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }

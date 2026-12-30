@@ -27,6 +27,8 @@ const PRL: &str = "prl1p452xtmqawkthddjpz55jdadkzykqf7pnlfwtwpcxdjmvuvd869hqcwey
 const DGB: &str = "DGiCzYeifUgssFvYrqCeB837F8qnNWinwJ";
 const ERG: &str = "9fUPRxJEzXGsNQDjT95NU9P2EZf4PXE3xFsE2SAzydMsKGKD6iM";
 const NORTH: &str = "north1za3mvf9qjy27xcw6u20vg0e60akt7g7xcmyh5p2ge6q936dv3mezqey0s07";
+/// Scash: an address in the Miners Haven Scash pool wallet
+const SCASH: &str = "scash1qgqml5zpxeyrxeq5xqu9cgtx4qylzqyazacqte7";
 const XBTC: &str = "15X1HLqR3b5YJSRGmPf2XdmDezi63mFzDn";
 /// Verus: the Miners Haven VRSC pool wallet
 pub(crate) const VRSC: &str = "RLQRnyRXCLF1yRJPjsCjLduNrcskU9LKFF";
@@ -121,6 +123,7 @@ fn same_coin_wallet(algo: Algo, w: &str) -> Option<&'static str> {
         Algo::Skein | Algo::Qubit if base58_34('D') || w.starts_with("dgb1") => Some(DGB),
         Algo::Autolykos if w.starts_with('9') && w.len() == 51 => Some(ERG),
         Algo::RandomNorth if w.starts_with("north1") => Some(NORTH),
+        Algo::RandomXScash if w.starts_with("scash1") => Some(SCASH),
         Algo::VerusHash if base58_34('R') && !VRSC.is_empty() => Some(VRSC),
         Algo::Bc3Hash if w.starts_with("bc1") || ((w.starts_with('1') || w.starts_with('3')) && (26..=35).contains(&w.len())) => Some(BC3),
         Algo::Equihash1445 if w.starts_with("22") && w.len() == 35 => Some(EXCC),
@@ -154,6 +157,7 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         Algo::Blake2b => ("xbtc", XBTC),
         Algo::QHash => ("qbtc", QBTC),
         Algo::RandomNorth => ("north", NORTH),
+        Algo::RandomXScash => ("scash", SCASH),
         Algo::VerusHash => ("vrsc", VRSC),
         Algo::Bc3Hash => ("bc3", BC3),
         Algo::Equihash1445 => ("excc", EXCC),

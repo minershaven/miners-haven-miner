@@ -11,6 +11,7 @@ fn main() {
         .warnings(false)
         .compile("mhsph");
     build_randomnorth();
+    build_randomx_scash();
     build_randomx_epic();
     build_verushash();
     build_bc3hash();
@@ -63,6 +64,17 @@ END
 fn build_randomnorth() {
     build_rx_variant("native/randomnorth", "randomnorth", "rn_", None);
 }
+
+/// Scash's RandomX (SCASH): RandomX with Scash's Argon2 salt and the commitment function, built from the
+/// copy of scashnetwork/RandomX in native/randomx-scash (BSD-3), with every symbol prefixed `rxs_`.
+fn build_randomx_scash() {
+    build_rx_variant("native/randomx-scash", "randomxscash", "rxs_", Some(SCASH_RENAMES));
+}
+
+/// Preprocessor renames for Scash's RandomX, for the same reason as Epic's below: its classes have the
+/// standard RandomX's names, and on Windows the linker would merge their inline code and vtables with
+/// the standard build's by section name.
+const SCASH_RENAMES: &str = "-Drandomx=randomx_scash -Drandomx_vm=randomx_scash_vm -Drandomx_cache=randomx_scash_cache -Drandomx_dataset=randomx_scash_dataset -DfillAes1Rx4=scash_fillAes1Rx4 -DfillAes4Rx4=scash_fillAes4Rx4 -DhashAes1Rx4=scash_hashAes1Rx4 -DhashAndFillAes1Rx4=scash_hashAndFillAes1Rx4 -Dsoft_aesdec=scash_soft_aesdec -Dsoft_aesenc=scash_soft_aesenc -DloadDoublePortable=scash_loadDoublePortable -Dmulh=scash_mulh -Dsmulh=scash_smulh -Drotl=scash_rotl -Drotr=scash_rotr -Dcpuid=scash_cpuid";
 
 /// Preprocessor renames for Epic's RandomX: its namespace, its C++ types with C names, and the
 /// helper functions it defines outside the namespace.
