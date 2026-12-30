@@ -1,5 +1,14 @@
-Miners Haven Miner 2.32  -  theminershaven.org
+Miners Haven Miner 2.33  -  theminershaven.org
 =============================================
+
+NEW IN 2.33
+  Scash (SCASH) on the processor: RandomX with Scash's own settings. Pick "SCASH" in the app, or
+      mhminer.exe --coin scash --wallet scash1...youraddress      (START-SCASH.bat; add --solo for SOLO)
+  and the miner picks the Miners Haven pool and port for you (4011 PPLNS, 4021 SOLO, 2% fee, EU and
+  US servers). About 3.9 kH/s on 8 threads of a desktop processor in fast mode, measured on the
+  pool. Like RandomX it wants 2 GB of memory (--light uses 256 MB and is several times slower) and
+  runs faster with huge pages. For another Scash pool: -o POOL:PORT, or "Other pool" in the app
+  with the algorithm "RandomX (Scash)".
 
 NEW IN 2.32
   NEB on NVIDIA cards is about 450 times faster: an RTX 5060 Ti now does about 250 MH/s at 125 W
