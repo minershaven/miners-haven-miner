@@ -1,5 +1,12 @@
-Miners Haven Miner 2.33  -  theminershaven.org
+Miners Haven Miner 2.34  -  theminershaven.org
 =============================================
+
+NEW IN 2.34
+  Ycash (YEC, Equihash 192,7) on NVIDIA graphics cards, with our own solver. Pick "YEC" in the app, or
+      mhminer.exe --coin yec --wallet s1...youraddress        (START-YEC.bat; add --solo for SOLO)
+  and the miner picks the Miners Haven pool and port for you (4031 PPLNS, 4041 SOLO, EU and US
+  servers). An RTX 5060 Ti does about 38 Sol/s. Needs an RTX 20 series, GTX 16 series or newer card
+  with 4 GB of graphics memory or more; it uses about 3 GB of it.
 
 NEW IN 2.33
   Scash (SCASH) on the processor: RandomX with Scash's own settings. Pick "SCASH" in the app, or
@@ -127,6 +134,7 @@ COINS
   On your NVIDIA graphics card: NEB (nebhash) - also runs on the processor. EU server only.
   On your NVIDIA graphics card: EXCC (ExchangeCoin, Equihash 144,5) - needs 3 GB of graphics memory or more
   On your NVIDIA graphics card: BTCZ (BitcoinZ, Equihash 144,5 Zhash) - needs 3 GB of graphics memory or more
+  On your NVIDIA graphics card: YEC (Ycash, Equihash 192,7) - needs 4 GB of graphics memory or more
   On your graphics card (GPU): VEIL (Veil, ProgPoW) - needs 4 GB of graphics memory or more; EU server only
   On your graphics card (GPU): NEMB (Nember, EmberPow) - the DAG stays at 2.5 GB, so 4 GB cards work
   On your processor (CPU): Q512 (RandomX rx/q512) - same 2 GB of RAM as other RandomX coins
@@ -187,7 +195,7 @@ COMMAND LINE (mhminer.exe)
   Options:
     --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
                   --exchange ticker:address
-    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, epic-both, btcz, veil, nemb, q512, qbtc, firo, evr, zano, prl, erg, xbtc, north, scash, vrsc, bc3, excc
+    --coin X      qrl, qtc, abrs, fpow, slnt, epic, epic-progpow, epic-both, btcz, yec, veil, nemb, q512, qbtc, firo, evr, zano, prl, erg, xbtc, north, scash, vrsc, bc3, excc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals
