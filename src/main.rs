@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), epic-both (Epic Cash, processor and graphics cards taking turns block by block), nemb (Nember, EmberPow), q512 (Q512, processor), qbtc (Qubitcoin, graphics cards), neb (NEB, NVIDIA graphics cards and processor; keep neb-datasets.bin next to the program), firo, zano, prl, erg, xbtc, north, scash, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, epic (Epic Cash, processor), epic-progpow (Epic Cash, graphics cards), epic-both (Epic Cash, processor and graphics cards taking turns block by block), nemb (Nember, EmberPow), q512 (Q512, processor), qbtc (Qubitcoin, graphics cards), neb (NEB, NVIDIA graphics cards and processor; keep neb-datasets.bin next to the program), firo, zano, prl, erg, xbtc, north, scash, vrsc, bc3, excc, etc, btcz, yec (Ycash, NVIDIA graphics cards), mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
@@ -239,9 +239,14 @@ fn main() {
                 let rate = mhminer::yespowerminer::bench(threads, secs, log);
                 println!(" benchmark Yespower (Havenite): {} with {threads} threads", hr(rate));
             }
+            engine::Algo::Equihash1927 => {
+                engine::SOLUTIONS.store(true, std::sync::atomic::Ordering::Relaxed);
+                let rate = mhminer::btczminer::bench_gpu(&mhminer::btczminer::YEC, &args.gpus, secs, log);
+                println!(" benchmark Equihash 192,7 (Ycash): {rate:.1} Sol/s");
+            }
             engine::Algo::Zhash => {
                 engine::SOLUTIONS.store(true, std::sync::atomic::Ordering::Relaxed);
-                let rate = mhminer::btczminer::bench_gpu(&args.gpus, secs, log);
+                let rate = mhminer::btczminer::bench_gpu(&mhminer::btczminer::BTCZ, &args.gpus, secs, log);
                 println!(" benchmark Equihash 144,5 (BitcoinZ): {rate:.1} Sol/s");
             }
             engine::Algo::Equihash1445 => {

@@ -166,7 +166,7 @@ impl Device {
             Device::Gpu { index, .. } => match algo {
                 Algo::Pearl => pearl_cards.contains(index),
                 // EXCC is not part of profit switching (its speed is in solutions, not hashes)
-                Algo::Equihash1445 | Algo::Zhash => false,
+                Algo::Equihash1445 | Algo::Zhash | Algo::Equihash1927 => false,
                 a => a.gpu() || a == Algo::QPow || a == Algo::Bc3Hash || a == Algo::MercaHash,
             },
         }

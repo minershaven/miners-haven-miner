@@ -29,6 +29,8 @@ const ERG: &str = "9fUPRxJEzXGsNQDjT95NU9P2EZf4PXE3xFsE2SAzydMsKGKD6iM";
 const NORTH: &str = "north1za3mvf9qjy27xcw6u20vg0e60akt7g7xcmyh5p2ge6q936dv3mezqey0s07";
 /// Scash: an address in the Miners Haven Scash pool wallet
 const SCASH: &str = "scash1qgqml5zpxeyrxeq5xqu9cgtx4qylzqyazacqte7";
+/// Ycash: the miner fee address in the Miners Haven Ycash pool wallet
+const YEC: &str = "s1Y1RKCDg5oUB1AFW6nFqcXVbYJNo7VaXXG";
 const XBTC: &str = "15X1HLqR3b5YJSRGmPf2XdmDezi63mFzDn";
 /// Verus: the Miners Haven VRSC pool wallet
 pub(crate) const VRSC: &str = "RLQRnyRXCLF1yRJPjsCjLduNrcskU9LKFF";
@@ -173,6 +175,7 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         Algo::EpicBoth => ("epic-both", ""),
         // no developer wallets for BitcoinZ and Veil yet: no fee on other pools for them
         Algo::Zhash => ("btcz", ""),
+        Algo::Equihash1927 => ("yec", YEC),
         Algo::VeilProgPow => ("veil", ""),
         Algo::EmberPow => ("nemb", NEMB),
         Algo::RxQ512 => ("q512", Q512),

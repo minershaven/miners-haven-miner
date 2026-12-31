@@ -3,6 +3,7 @@
 //! are PTX text built ahead of time (see `kernels/`), which the driver compiles for the card.
 
 pub mod bc3_gpu;
+pub mod eq1927_gpu;
 pub mod excc_gpu;
 pub mod neb_gpu;
 pub mod neb_fast_gpu;

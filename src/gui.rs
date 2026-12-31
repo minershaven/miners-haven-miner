@@ -34,7 +34,7 @@ const INPUT: Color32 = Color32::from_rgb(0x05, 0x09, 0x16);
 const PLACEHOLDER: Color32 = Color32::from_rgb(0x4a, 0x58, 0x78);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
-const ALGOS: [(&str, engine::Algo, &str); 28] = [
+const ALGOS: [(&str, engine::Algo, &str); 29] = [
     ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (Monero, QRL)"),
     ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (Ravencoin, Neoxa)"),
     ("firopow", engine::Algo::FiroPow, "FiroPoW  -  GPU  (Firo)"),
@@ -60,6 +60,7 @@ const ALGOS: [(&str, engine::Algo, &str); 28] = [
     ("epic-progpow", engine::Algo::EpicProgPow, "ProgPoW  -  GPU  (Epic Cash)"),
     ("epic-both", engine::Algo::EpicBoth, "RandomX + ProgPoW  -  CPU + GPU, taking turns  (Epic Cash)"),
     ("zhash", engine::Algo::Zhash, "Equihash 144,5 Zhash  -  NVIDIA GPU  (BitcoinZ)"),
+    ("equihash1927", engine::Algo::Equihash1927, "Equihash 192,7  -  NVIDIA GPU  (Ycash)"),
     ("veil-progpow", engine::Algo::VeilProgPow, "ProgPoW  -  GPU  (Veil)"),
     ("emberpow", engine::Algo::EmberPow, "EmberPow  -  GPU  (Nember)"),
     ("rx-q512", engine::Algo::RxQ512, "RandomX rx/q512  -  CPU  (Q512)"),
@@ -241,7 +242,7 @@ struct App {
 }
 
 /// Coin icons, 64x64 RGBA, from the website's img/coins.
-const COIN_ICONS: [(&str, &[u8]); 26] = [
+const COIN_ICONS: [(&str, &[u8]); 27] = [
     ("qrl", include_bytes!("../assets/coins/qrl.rgba")), ("qtc", include_bytes!("../assets/coins/qtc.rgba")),
     ("abrs", include_bytes!("../assets/coins/abrs.rgba")), ("fpow", include_bytes!("../assets/coins/fpow.rgba")),
     ("firo", include_bytes!("../assets/coins/firo.rgba")), ("evr", include_bytes!("../assets/coins/evr.rgba")),
@@ -252,7 +253,7 @@ const COIN_ICONS: [(&str, &[u8]); 26] = [
     ("excc", include_bytes!("../assets/coins/excc.rgba")), ("etc", include_bytes!("../assets/coins/etc.rgba")),
     ("mca", include_bytes!("../assets/coins/mca.rgba")), ("havn", include_bytes!("../assets/coins/havn.rgba")),
     ("slnt", include_bytes!("../assets/coins/slnt.rgba")), ("epic", include_bytes!("../assets/coins/epic.rgba")),
-    ("btcz", include_bytes!("../assets/coins/btcz.rgba")), ("veil", include_bytes!("../assets/coins/veil.rgba")),
+    ("btcz", include_bytes!("../assets/coins/btcz.rgba")), ("yec", include_bytes!("../assets/coins/yec.rgba")), ("veil", include_bytes!("../assets/coins/veil.rgba")),
     ("nemb", include_bytes!("../assets/coins/nemb.rgba")),
     ("q512", include_bytes!("../assets/coins/q512.rgba")), ("qbtc", include_bytes!("../assets/coins/qbtc.rgba")),
 ];
@@ -463,6 +464,7 @@ fn wallet_warning(coin: &str, w: &str) -> Option<String> {
         "scash" if !w.starts_with("scash1") => Some("That doesn't look like a Scash address (they start with scash1).".into()),
         "north" if !w.starts_with("north1") => Some("That doesn't look like a TrueNorth address (they start with north1).".into()),
         "bc3" if !(w.starts_with("bc1") || w.starts_with('1') || w.starts_with('3')) => Some("That doesn't look like a BitcoinIII address (they start with bc1, 1 or 3, like Bitcoin). Use an address from a BitcoinIII wallet, never an exchange's Bitcoin address.".into()),
+        "yec" if !(w.len() == 35 && w.starts_with("s1")) && !w.starts_with("ys1") => Some("That doesn't look like a Ycash address (they start with s1 or ys1).".into()),
         "excc" if !w.starts_with("22") => Some("That doesn't look like an ExchangeCoin address (they start with 22).".into()),
         "vrsc" if !w.starts_with('R') => Some("That doesn't look like a Verus address (they start with R).".into()),
         "erg" if !w.starts_with('9') || w.len() != 51 => Some("That doesn't look like an Ergo address (51 characters, starting with 9).".into()),

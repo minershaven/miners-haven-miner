@@ -59,6 +59,8 @@ pub enum Algo {
     /// BitcoinZ (BTCZ): Equihash (144,5) with the "BitcoinZ" personalization ("Zhash") over
     /// Zcash-style stratum, NVIDIA cards
     Zhash,
+    /// Ycash (YEC): Equihash (192,7) over Zcash-style stratum, NVIDIA cards
+    Equihash1927,
     /// Veil (VEIL): ProgPoW 0.9.4 with Veil's DAG (2 GB first epoch) and a 10-block period, graphics card
     VeilProgPow,
     /// Nember (NEMB): EmberPow, KawPoW with Nember's padding and seed chain and a fixed 2.5 GB DAG, graphics card
@@ -96,6 +98,7 @@ impl Algo {
             Algo::EpicProgPow => "ProgPoW (Epic)",
             Algo::EpicBoth => "RandomX + ProgPoW (Epic)",
             Algo::Zhash => "Equihash 144,5 (Zhash)",
+            Algo::Equihash1927 => "Equihash 192,7",
             Algo::VeilProgPow => "ProgPoW (Veil)",
             Algo::EmberPow => "EmberPow",
             Algo::RxQ512 => "RandomX (Q512)",
@@ -104,7 +107,7 @@ impl Algo {
     }
     /// GPU only (no CPU mining)
     pub fn gpu(self) -> bool {
-        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::EpicProgPow | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Etchash | Algo::Zhash | Algo::VeilProgPow | Algo::EmberPow | Algo::QHash)
+        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::EpicProgPow | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Etchash | Algo::Zhash | Algo::Equihash1927 | Algo::VeilProgPow | Algo::EmberPow | Algo::QHash)
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
@@ -159,6 +162,7 @@ pub const COINS: &[Coin] = &[
     // both of the above in one: the processor and the cards take turns, block by block
     Coin { id: "epic-both", symbol: "EPIC", name: "Epic Cash (CPU + GPU)", algo: Algo::EpicBoth, port: 3791, us: false, mh: true },
     Coin { id: "btcz", symbol: "BTCZ", name: "BitcoinZ", algo: Algo::Zhash, port: 3671, us: true, mh: true },
+    Coin { id: "yec", symbol: "YEC", name: "Ycash", algo: Algo::Equihash1927, port: 4031, us: true, mh: true },
     // Veil runs on the EU server only for now
     Coin { id: "veil", symbol: "VEIL", name: "Veil", algo: Algo::VeilProgPow, port: 3851, us: false, mh: true },
     Coin { id: "nemb", symbol: "NEMB", name: "Nember", algo: Algo::EmberPow, port: 3891, us: true, mh: true },
@@ -454,7 +458,7 @@ pub struct Engine {
 impl Engine {
     pub fn start(cfg: Config, log: Log) -> Engine {
         let stats = Arc::new(Stats::new());
-        SOLUTIONS.store(matches!(cfg.algo, Algo::Equihash1445 | Algo::Zhash), Ordering::Relaxed);
+        SOLUTIONS.store(matches!(cfg.algo, Algo::Equihash1445 | Algo::Zhash | Algo::Equihash1927), Ordering::Relaxed);
         let route = crate::fee::Route::new(&cfg);
         log(&crate::fee::notice(&cfg));
         let backend = match cfg.algo {
@@ -476,7 +480,8 @@ impl Engine {
             Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::EpicRandomX => crate::epicminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::EpicBoth => crate::epicboth::start(&cfg, stats.clone(), log.clone()),
-            Algo::Zhash => crate::btczminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::Equihash1927 => crate::btczminer::start(&crate::btczminer::YEC, &cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::Zhash => crate::btczminer::start(&crate::btczminer::BTCZ, &cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
         let report = Arc::new(AtomicBool::new(false));
@@ -573,7 +578,7 @@ mod port_tests {
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
             ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711),
-            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891), ("q512", 3911), ("qbtc", 3951), ("neb", 3971), ("scash", 4011)];
+            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771), ("epic", 3791), ("epic-progpow", 3811), ("nemb", 3891), ("q512", 3911), ("qbtc", 3951), ("neb", 3971), ("scash", 4011), ("btcz", 3671), ("yec", 4031)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }

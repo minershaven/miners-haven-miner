@@ -199,7 +199,7 @@ fn build_excceq() {
     for f in ["blake2b_init", "blake2b_init_key", "blake2b_init_param", "blake2b_update", "blake2b_final", "blake2b_long", "blake2b"] {
         b.define(f, Some(format!("mhexcc_{f}").as_str()));
     }
-    b.files(["native/excceq/excc_host.cpp", "native/excceq/blake/blake2b.cpp"]).compile("mhexcceq");
+    b.files(["native/excceq/excc_host.cpp", "native/excceq/eq1927_host.cpp", "native/excceq/blake/blake2b.cpp"]).compile("mhexcceq");
 }
 
 /// Havenite (HAVN) on the CPU: yespower 1.0 (Openwall, BSD-2), the same copy the Havenite node uses
